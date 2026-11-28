@@ -1,4 +1,4 @@
-# Environment variables — Music Tag Bot v8.2.0
+# Environment variables — Music Tag Bot v8.2.1
 
 ## Required
 BOT_TOKEN=          # Telegram bot token from @BotFather
@@ -19,6 +19,14 @@ AI_API_KEY=                 # OpenAI-compatible API key
 AI_BASE_URL=https://api.openai.com/v1
 AI_MODEL=gpt-4o-mini
 
+## Lyrics (v8.2.1)
+No environment variable is required for lyrics.
+Lyrics are fetched from the public LRCLIB API (https://lrclib.net).
+- Free, no API key
+- Automatic when using Connect to Internet
+- Rate limits may apply; failures do not block metadata research
+- Paste Lyrics is only offered for high/medium-confidence plain-text matches
+
 Notes:
-- Without any of the optional keys the bot still performs full free multi-source research (Deezer + MusicBrainz + Cover Art Archive + Apple Search fallback).
+- Without any of the optional keys the bot still performs full free multi-source research (Deezer + MusicBrainz + Cover Art Archive + Apple Search fallback) and independent LRCLIB lyrics lookup.
 - AI is used only for candidate re-ranking; it never invents metadata and never blocks the research flow when unavailable.

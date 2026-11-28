@@ -1,9 +1,10 @@
-"""Multi-source free music research for Music Tag Bot v8.2.0.
+"""Multi-source free music research for Music Tag Bot v8.2.1.
 
 Primary free sources (no paid key required):
 - Deezer public API
 - MusicBrainz (+ Cover Art Archive)
 - Apple/iTunes Search (kept as optional fallback only; not exclusive)
+- LRCLIB public lyrics API (independent lyrics lookup; never blocks metadata)
 
 Optional sources (keys via environment variables, never required):
 - Discogs (DISCOGS_TOKEN or DISCOGS_KEY/DISCOGS_SECRET)
@@ -13,7 +14,8 @@ Optional sources (keys via environment variables, never required):
 Rules:
 - No source is exclusive. Failures are recorded and search continues.
 - Never fabricates metadata.
-- Never downloads full copyrighted lyrics.
+- Lyrics search is independent: failure or missing lyrics never stops metadata research.
+- Lyrics are only offered for Paste when a high-confidence match is found from LRCLIB.
 - Missing values never overwrite existing tags (handled by caller).
 """
 from __future__ import annotations
@@ -33,7 +35,8 @@ DEEZER_API = "https://api.deezer.com"
 ITUNES_API = "https://itunes.apple.com/search"
 DISCOGS_API = "https://api.discogs.com"
 COVERART_PREFIX = "https://coverartarchive.org/"
-USER_AGENT = "MusicTagBot/8.2.0 (multi-source music research; contact: bot-owner)"
+LRCLIB_API = "https://lrclib.net/api"
+USER_AGENT = "MusicTagBot/8.2.1 (multi-source music research + lyrics; contact: bot-owner)"
 
 # Rate-limit polite delay for MusicBrainz (≈1 req/s)
 _MB_LAST_CALL = 0.0
@@ -503,6 +506,201 @@ def _ai_analyze_candidates(
 
 
 # ---------------------------------------------------------------------------
+# Independent lyrics lookup (LRCLIB) — never blocks metadata research
+# ---------------------------------------------------------------------------
+
+def _lrclib_get_json(url: str, timeout: int = 18) -> Any:
+    hdrs = {
+        "User-Agent": USER_AGENT,
+        "Accept": "application/json",
+        "Lrclib-Client": USER_AGENT,
+    }
+    req = Request(url, headers=hdrs)
+    with urlopen(req, timeout=timeout) as response:
+        return json.loads(response.read().decode("utf-8", errors="replace"))
+
+
+def _lyrics_score(query_title: str, query_artist: str, item: dict) -> float:
+    """Score an LRCLIB hit; prefer clean original matches over remix/live."""
+    t = item.get("trackName") or ""
+    a = item.get("artistName") or ""
+    score = _similarity(query_title, t) * 0.60
+    if query_artist:
+        score += _similarity(query_artist, a) * 0.35
+    else:
+        score += 0.10
+    # Prefer non-remix / non-live when the query itself is clean
+    if query_title and not _is_remix_or_live(query_title) and _is_remix_or_live(t):
+        score *= 0.75
+    if item.get("instrumental"):
+        score *= 0.4
+    return score
+
+
+def fetch_lyrics(
+    title: str,
+    artist: str = "",
+    album: str = "",
+    duration: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Independent lyrics lookup via LRCLIB public API.
+
+    Returns a dict with:
+      status: "found" | "found_link_only" | "not_found" | "error"
+      lyrics: plain text when status == "found" (usable for local MP3 tag)
+      source: "LRCLIB"
+      confidence: High | Medium | Low | —
+      match_title / match_artist / match_album
+      link: public page or search link
+      message: short human-readable note
+
+    Never raises; failures become status=error/not_found so metadata research continues.
+    """
+    title = (title or "").strip()
+    artist = (artist or "").strip()
+    album = (album or "").strip()
+    empty = {
+        "status": "not_found",
+        "lyrics": "",
+        "source": "LRCLIB",
+        "confidence": "—",
+        "match_title": "",
+        "match_artist": "",
+        "match_album": "",
+        "link": "",
+        "message": "Lyrics Not Found",
+    }
+    if not title and not artist:
+        return empty
+
+    try:
+        # Prefer structured search parameters for precise matching
+        params: Dict[str, str] = {}
+        if title:
+            params["track_name"] = title
+        if artist:
+            params["artist_name"] = artist
+        if album:
+            params["album_name"] = album
+        search_url = f"{LRCLIB_API}/search?{urlencode(params)}"
+        results = _lrclib_get_json(search_url)
+        if not isinstance(results, list):
+            results = []
+
+        # Fallback plain query if structured search returned nothing useful
+        if not results and (title or artist):
+            q = " ".join(x for x in (title, artist) if x).strip()
+            results = _lrclib_get_json(f"{LRCLIB_API}/search?q={quote(q)}")
+            if not isinstance(results, list):
+                results = []
+
+        scored: List[Tuple[float, dict]] = []
+        for item in results:
+            if not isinstance(item, dict):
+                continue
+            sc = _lyrics_score(title, artist, item)
+            if sc < 0.50:
+                continue
+            scored.append((sc, item))
+        scored.sort(key=lambda x: x[0], reverse=True)
+
+        if not scored:
+            empty["link"] = f"https://lrclib.net/search?q={quote(' '.join(x for x in (title, artist) if x))}"
+            return empty
+
+        best_score, best = scored[0]
+        # Ambiguity guard: if second is very close and different track, refuse to auto-paste
+        if len(scored) > 1:
+            second_score, second = scored[1]
+            if (
+                second_score >= best_score - 0.05
+                and _norm(best.get("trackName", "")) != _norm(second.get("trackName", ""))
+            ):
+                return {
+                    "status": "found_link_only",
+                    "lyrics": "",
+                    "source": "LRCLIB",
+                    "confidence": "Low",
+                    "match_title": best.get("trackName") or "",
+                    "match_artist": best.get("artistName") or "",
+                    "match_album": best.get("albumName") or "",
+                    "link": f"https://lrclib.net/search?q={quote(title + ' ' + artist)}",
+                    "message": "Multiple close matches — open source to choose the correct lyrics.",
+                }
+
+        plain = (best.get("plainLyrics") or "").strip()
+        if best.get("instrumental") and not plain:
+            return {
+                "status": "not_found",
+                "lyrics": "",
+                "source": "LRCLIB",
+                "confidence": "—",
+                "match_title": best.get("trackName") or "",
+                "match_artist": best.get("artistName") or "",
+                "match_album": best.get("albumName") or "",
+                "link": f"https://lrclib.net/{best.get('id')}" if best.get("id") else "",
+                "message": "Track is instrumental — no lyrics.",
+            }
+
+        conf = "High" if best_score >= 0.85 else "Medium" if best_score >= 0.68 else "Low"
+        link = f"https://lrclib.net/{best.get('id')}" if best.get("id") else (
+            f"https://lrclib.net/search?q={quote(title + ' ' + artist)}"
+        )
+
+        # High/Medium confidence with plain lyrics → allow Paste
+        if plain and conf in ("High", "Medium"):
+            return {
+                "status": "found",
+                "lyrics": plain,
+                "source": "LRCLIB",
+                "confidence": conf,
+                "match_title": best.get("trackName") or "",
+                "match_artist": best.get("artistName") or "",
+                "match_album": best.get("albumName") or "",
+                "link": link,
+                "message": f"Lyrics found ({conf} confidence via LRCLIB).",
+            }
+
+        # Low confidence or empty text → show link only, no Paste
+        if plain:
+            return {
+                "status": "found_link_only",
+                "lyrics": "",
+                "source": "LRCLIB",
+                "confidence": conf,
+                "match_title": best.get("trackName") or "",
+                "match_artist": best.get("artistName") or "",
+                "match_album": best.get("albumName") or "",
+                "link": link,
+                "message": "Lyrics match is uncertain — open the source link instead of auto-paste.",
+            }
+
+        return {
+            "status": "not_found",
+            "lyrics": "",
+            "source": "LRCLIB",
+            "confidence": conf,
+            "match_title": best.get("trackName") or "",
+            "match_artist": best.get("artistName") or "",
+            "match_album": best.get("albumName") or "",
+            "link": link,
+            "message": "Lyrics Not Found",
+        }
+    except Exception as exc:
+        return {
+            "status": "error",
+            "lyrics": "",
+            "source": "LRCLIB",
+            "confidence": "—",
+            "match_title": "",
+            "match_artist": "",
+            "match_album": "",
+            "link": f"https://lrclib.net/search?q={quote(' '.join(x for x in (title, artist) if x))}",
+            "message": f"Lyrics service unavailable ({type(exc).__name__}). Metadata research continues.",
+        }
+
+
+# ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
 
@@ -707,9 +905,52 @@ def format_research_result(song: dict, pending: Optional[dict] = None) -> str:
         "",
         "━━━━━━━━━━━━━━━━━━",
         "",
-        "Select the fields you want to apply.",
-        "Lyrics are never auto-downloaded; existing Lyrics tag stays unchanged.",
     ]
+
+    # Lyrics section (independent lookup result stored on pending / song)
+    lyrics_info = p.get("lyrics_info") or song.get("lyrics_info") or {}
+    status = lyrics_info.get("status") or "not_found"
+    lines.append("📝 Lyrics:")
+    if status == "found" and lyrics_info.get("lyrics"):
+        body = lyrics_info["lyrics"].strip()
+        # Keep room for the rest of the message; full text is stored for Paste
+        max_preview = 1800
+        if len(body) > max_preview:
+            preview = body[:max_preview].rsplit("\n", 1)[0] + "\n… (truncated — full text will be pasted)"
+        else:
+            preview = body
+        lines.append(preview)
+        lines.append("")
+        lines.append(
+            f"Source: {lyrics_info.get('source') or 'LRCLIB'} · "
+            f"Confidence: {lyrics_info.get('confidence') or '—'}"
+        )
+        if lyrics_info.get("match_title") or lyrics_info.get("match_artist"):
+            lines.append(
+                f"Matched: {lyrics_info.get('match_artist') or '?'} — "
+                f"{lyrics_info.get('match_title') or '?'}"
+            )
+        lines.append("Use the Paste Lyrics button to write this text into the MP3 Lyrics tag.")
+    elif status == "found_link_only":
+        lines.append(lyrics_info.get("message") or "Lyrics match is uncertain.")
+        if lyrics_info.get("link"):
+            lines.append(f"Link: {lyrics_info['link']}")
+        lines.append("Paste Lyrics is disabled for this result.")
+    elif status == "error":
+        lines.append(lyrics_info.get("message") or "Lyrics service unavailable.")
+        lines.append("Metadata research is unaffected.")
+    else:
+        lines.append(lyrics_info.get("message") or "Lyrics Not Found")
+        if lyrics_info.get("link"):
+            lines.append(f"Search: {lyrics_info['link']}")
+
+    lines.extend([
+        "",
+        "━━━━━━━━━━━━━━━━━━",
+        "",
+        "Select the fields you want to apply.",
+        "Lyrics are only written when you press Paste Lyrics.",
+    ])
     text = "\n".join(lines)
     # Telegram caption limit is 1024; message limit 4096
     return text[:4000]

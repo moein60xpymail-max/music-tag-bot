@@ -237,16 +237,16 @@ ADMIN_IDS = _parse_admin_ids(os.getenv("ADMIN_IDS", ""))
 MAX_SIZE = 20 * 1024 * 1024
 DATA_DIR = Path(os.getenv("DATA_DIR", "data"))
 DEFAULTS_FILE = DATA_DIR / "user_defaults.json"
-VERSION = "v8.2.0"
+VERSION = "v8.2.1"
 VERSION_CHANGES = [
+    "جست‌وجوی Lyrics مستقل داخل Connect to Internet (منبع: LRCLIB)",
+    "دکمه Paste Lyrics برای نوشتن مستقیم متن مجاز در تگ Lyrics فایل MP3",
+    "خطا یا نبودن Lyrics هیچ‌گاه جست‌وجوی متادیتا را متوقف نمی‌کند",
+    "حفظ کامل کاور APIC و سایر تگ‌ها هنگام Paste Lyrics",
     "موتور تحقیق موسیقی چندمنبعه: Deezer + MusicBrainz + Cover Art Archive (Apple Search فقط fallback)",
-    "حذف وابستگی انحصاری به iTunes؛ هیچ منبعی منبع اصلی نیست",
     "پشتیبانی اختیاری Discogs و Spotify با کلید محیطی (هرگز اجباری)",
     "تحلیل‌گر AI اختیاری و ماژولار (OpenAI-compatible) برای رتبه‌بندی نتایج",
-    "نمایش تمیز نتایج با خط‌شکنی واقعی و قالب استاندارد",
-    "اصلاح کامل دکمه Cancel: پاک‌سازی پیام‌ها، بازگشت به منوی ویرایش، بدون تغییر تگ",
-    "ردیابی منبع هر فیلد و نمایش میزان اطمینان",
-    "حفظ کامل Lyrics، Other Album، Single/Album/Archive و تمام قابلیت‌های قبلی",
+    "حفظ کامل Single / Album / Archive، Other Album، scanners و پنل مدیریت",
 ]
 UNRELEASED_COVER_FILE = DATA_DIR / "unreleased_track_cover.jpg"
 ADMIN_REGISTRY_FILE = DATA_DIR / "admin_registry.json"
@@ -993,6 +993,9 @@ def internet_review_keyboard(pending: Dict[str, Any]) -> InlineKeyboardMarkup:
             mark = "☑️" if key in selected else "⬜"
             shown = "Available" if key == "cover" else str(value)
             buttons.append([InlineKeyboardButton(f"{mark} {label}: {shown}"[:60], callback_data=f"internet:toggle:{key}")])
+    lyrics_info = pending.get("lyrics_info") or {}
+    if lyrics_info.get("status") == "found" and lyrics_info.get("lyrics"):
+        buttons.append([InlineKeyboardButton("📝 Paste Lyrics", callback_data="internet:paste_lyrics")])
     buttons.append([InlineKeyboardButton("✅ Apply Selected", callback_data="internet:apply")])
     buttons.append([InlineKeyboardButton("📥 Apply All Available", callback_data="internet:all")])
     buttons.append([InlineKeyboardButton("❌ Cancel", callback_data="internet:cancel")])
@@ -3766,7 +3769,8 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         status = await query.message.reply_text(
             "🔎 Researching music databases…\n"
             "Checking free sources: Deezer, MusicBrainz, Cover Art Archive\n"
-            "(optional: Discogs / Spotify / AI if configured)."
+            "(optional: Discogs / Spotify / AI if configured).\n"
+            "Lyrics will be looked up independently after you pick a match."
         )
         # Remember message ids so Cancel can clean them up
         context.user_data["internet_msg_ids"] = [status.message_id]
@@ -3857,7 +3861,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         await query.answer("Checking selected result…")
         status = await query.message.reply_text(
-            "⏳ Checking album details, genre, track number and artwork…"
+            "⏳ Checking album details, genre, track number, artwork and lyrics…"
         )
         ids = context.user_data.setdefault("internet_msg_ids", [])
         ids.append(status.message_id)
@@ -3866,6 +3870,35 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         except Exception as exc:
             print("Selected music result enrichment warning:", repr(exc))
             song = dict(candidate)
+        # Independent lyrics lookup — never blocks metadata
+        duration = None
+        try:
+            if path and os.path.isfile(path):
+                duration = float(MP3(path).info.length)
+        except Exception:
+            duration = None
+        try:
+            lyrics_info = await asyncio.to_thread(
+                internet_lookup.fetch_lyrics,
+                song.get("title") or candidate.get("title") or "",
+                song.get("artist") or candidate.get("artist") or "",
+                song.get("album") or candidate.get("album") or "",
+                duration,
+            )
+        except Exception as exc:
+            print("Lyrics lookup warning:", repr(exc))
+            lyrics_info = {
+                "status": "error",
+                "lyrics": "",
+                "source": "LRCLIB",
+                "confidence": "—",
+                "match_title": "",
+                "match_artist": "",
+                "match_album": "",
+                "link": "",
+                "message": f"Lyrics service unavailable ({type(exc).__name__}).",
+            }
+        song["lyrics_info"] = lyrics_info
         pending = {
             "title": song.get("title", ""),
             "artist": song.get("artist", ""),
@@ -3881,6 +3914,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "confidence": song.get("confidence", ""),
             "ai_analysis": song.get("ai_analysis", "Not configured"),
             "field_sources": song.get("field_sources", {}),
+            "lyrics_info": lyrics_info,
             "selected": [
                 key for key in (
                     "cover", "title", "artist", "album", "albumartist",
@@ -3932,6 +3966,39 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await query.message.edit_reply_markup(reply_markup=internet_review_keyboard(pending))
         except Exception:
             pass
+        return
+
+    if data == "internet:paste_lyrics":
+        if not path or not os.path.isfile(path):
+            await query.message.reply_text("فایل آهنگ در دسترس نیست.")
+            return
+        pending = context.user_data.get("internet_pending") or {}
+        lyrics_info = pending.get("lyrics_info") or {}
+        lyrics_text = (lyrics_info.get("lyrics") or "").strip()
+        if lyrics_info.get("status") != "found" or not lyrics_text:
+            await query.answer("No permitted lyrics available to paste.", show_alert=True)
+            return
+        # Backup cover so we can guarantee APIC is preserved after the lyrics write
+        cover_backup = context.user_data.get("original_cover")
+        if cover_backup is None:
+            try:
+                cover_backup = get_cover(path)
+            except Exception:
+                cover_backup = None
+        try:
+            set_tag(path, "lyrics", lyrics_text)
+            # Ensure APIC was not disturbed by the music_tag rewrite
+            if cover_backup:
+                restore_cover_from_backup(path, cover_backup)
+            await query.answer("Lyrics saved to MP3 tag.")
+            await query.message.reply_text(
+                "✅ Lyrics pasted into the MP3 Lyrics tag.\n"
+                "Other tags and cover art were left unchanged."
+            )
+        except Exception as exc:
+            print("Paste lyrics error:", repr(exc))
+            await query.answer("Failed to write lyrics tag.", show_alert=True)
+            await query.message.reply_text(f"❌ Could not write Lyrics tag: {type(exc).__name__}")
         return
 
     if data in ("internet:apply", "internet:all"):

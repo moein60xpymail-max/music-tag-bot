@@ -1,16 +1,24 @@
-# Music Tag Bot v8.2.0
+# Music Tag Bot v8.2.1
 
 Telegram bot for editing MP3 tags, researching music metadata from multiple free sources, album/archive workflows, audio fingerprinting and more.
 
-## v8.2.0 — Multi-Source Music Research
+## v8.2.1 — Lyrics inside Connect to Internet
 
 ### What changed
-- **iTunes is no longer a primary source.** Research now starts with **Deezer** and **MusicBrainz** (+ Cover Art Archive). Apple Search remains only as a non-blocking fallback.
-- Optional **Discogs** and **Spotify** when the corresponding environment keys are set.
-- Optional **AI ranking** (OpenAI-compatible) — fully modular; the bot works without any AI key.
-- Clean result messages with real line breaks and a standard layout.
-- **Cancel** properly clears research messages and returns to the main editor without changing any tags.
-- All previous features (Single / Album / Archive modes, Other Album rules, Lyrics field, scanners, admin panel, …) are preserved.
+- **Lyrics search** is integrated into **Connect to Internet** (no separate main-menu button).
+- After you select a research match, the bot looks up lyrics independently via **LRCLIB**.
+- When a high/medium-confidence plain-text match is available, a **Paste Lyrics** button writes that text into the MP3 Lyrics tag only.
+- Lyrics failures never stop metadata research; cover APIC and other tags stay untouched on paste.
+- All previous features (Single / Album / Archive modes, Other Album rules, scanners, admin panel, multi-source research, optional AI) are preserved.
+
+### Lyrics source (LRCLIB)
+| Item | Detail |
+|------|--------|
+| Service | [LRCLIB](https://lrclib.net) public API |
+| API key | **Not required** |
+| Cost | Free (rate limits apply) |
+| Activation | Automatic — no configuration |
+| When Paste is disabled | No match, instrumental, low confidence, or ambiguous close matches → link only |
 
 ### Required environment variables
 | Variable   | Description          |
@@ -30,22 +38,13 @@ Telegram bot for editing MP3 tags, researching music metadata from multiple free
 | `AI_MODEL` | Model name (default `gpt-4o-mini`) |
 
 ### Enabling AI (optional)
-1. Obtain an API key from any provider that implements the OpenAI Chat Completions API.
-2. Set:
-   ```bash
-   export AI_API_KEY=sk-...
-   # optional:
-   export AI_BASE_URL=https://api.openai.com/v1
-   export AI_MODEL=gpt-4o-mini
-   ```
-3. Restart the bot. The research results will show `🧠 AI Analysis: Completed` when the call succeeds.
-4. If the key is missing or the call fails, deterministic ranking continues normally — no paid request is forced.
+Same as v8.2.0 — set `AI_API_KEY` (and optional base/model) and restart. AI is ranking-only and never required.
 
 ### Free-source limitations
 - Catalog coverage varies, especially for regional and independent releases.
 - MusicBrainz rate-limit ≈ 1 request per second is respected.
-- Match confidence is a heuristic; always verify before applying tags.
-- Full copyrighted lyrics are **never** downloaded or written. Existing Lyrics tags stay unchanged.
+- LRCLIB rate limits apply; failures are non-fatal.
+- Match confidence is a heuristic; always verify before applying tags or pasting lyrics.
 
 ### Quick start
 ```bash
@@ -55,4 +54,4 @@ export OWNER_ID=...
 python bot.py
 ```
 
-See `CHANGELOG_v8.2.0.md` for the full list of changes and remaining limitations.
+See `CHANGELOG_v8.2.1.md` for the full list of changes and remaining limitations.
