@@ -237,15 +237,15 @@ ADMIN_IDS = _parse_admin_ids(os.getenv("ADMIN_IDS", ""))
 MAX_SIZE = 20 * 1024 * 1024
 DATA_DIR = Path(os.getenv("DATA_DIR", "data"))
 DEFAULTS_FILE = DATA_DIR / "user_defaults.json"
-VERSION = "v8.1.1"
+VERSION = "v8.1.2"
 VERSION_CHANGES = [
-    "اصلاح Other Album: سال آهنگ بدون تغییر می‌ماند و سال پیش‌فرض 2026 اعمال نمی‌شود",
-    "تغییر نام دکمه به Connect to Internet",
-    "جست‌وجوی Album، Album Artist، Genre و Track Number از MusicBrainz",
-    "دریافت کاور و امکان انتخاب مستقل Cover Art",
-    "انتخاب مستقل Title، Artist، Album، Album Artist، Year، Genre، Track Number و Cover Art",
-    "حفظ اطلاعات قبلی فیلدهایی که در جست‌وجو پیدا نمی‌شوند",
-    "حفظ سیستم مخزن کانال‌ها و قابلیت‌های قبلی آرشیو، ویرایشگر و Auto Forward",
+    "اصلاح Other Album: سال آهنگ بدون تغییر می‌ماند و سال پیش‌فرض اعمال نمی‌شود",
+    "جایگزینی اتصال اجباری Genius با جست‌وجوی رایگان چندمنبعی",
+    "جست‌وجوی چندمرحله‌ای در Apple/iTunes Search و MusicBrainz بدون API Key",
+    "تطبیق و رتبه‌بندی نتایج و نمایش منبع و میزان تطابق",
+    "استخراج آلبوم، Album Artist، سال، ژانر، شماره ترک و کاور در صورت وجود",
+    "انتخاب مستقل فیلدها و حفظ اطلاعاتی که پیدا نمی‌شوند",
+    "بدون نیاز به API پولی هوش مصنوعی یا Genius token",
 ]
 UNRELEASED_COVER_FILE = DATA_DIR / "unreleased_track_cover.jpg"
 ADMIN_REGISTRY_FILE = DATA_DIR / "admin_registry.json"
@@ -3744,56 +3744,72 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     data = query.data
     path = context.user_data.get("path")
 
-    # ---------- Internet metadata lookup (Genius + MusicBrainz) ----------
+    # ---------- Free multi-source music research (no Genius token required) ----------
     if data == "internet:start":
         if not path or not os.path.isfile(path):
-            await query.message.reply_text("فایل آهنگ در دسترس نیست.")
+            await query.message.reply_text("Audio file is not available.")
             return
         tags = get_tags(path)
         title = tags.get("title", "")
         artist = tags.get("artist", "")
+        album = tags.get("album", "")
         if title == "—" or not title:
             title = Path(context.user_data.get("filename", "")).stem
         if artist == "—":
             artist = ""
-        token = os.getenv("GENIUS_ACCESS_TOKEN", "").strip()
-        if not token:
-            await query.message.reply_text(
-                "برای اتصال به Genius ابتدا متغیر محیطی GENIUS_ACCESS_TOKEN را در تنظیمات هاست اضافه کن و ربات را Restart کن.\n"
-                "توکن را داخل پیام تلگرام یا کد ربات قرار نده."
+        if album == "—":
+            album = ""
+        if not (title or artist):
+            await query.message.reply_text("Song title or artist is required for research.")
+            return
+        status = await query.message.reply_text(
+            "🔎 Researching music databases…\\n"
+            "Checking free sources: Apple Music Search and MusicBrainz."
+        )
+        try:
+            results = await asyncio.to_thread(
+                internet_lookup.research_music, title, artist, album
+            )
+        except Exception as exc:
+            print("Free music research error:", repr(exc))
+            await status.edit_text(
+                "Research services are temporarily unavailable. No tags were changed."
             )
             return
-        search_query = " ".join(x for x in (title, artist) if x).strip()
-        if not search_query:
-            await query.message.reply_text("عنوان و هنرمند آهنگ برای جست‌وجو مشخص نیست.")
-            return
-        status = await query.message.reply_text("🔎 در حال جست‌وجوی آهنگ در Genius…")
-        try:
-            results = await asyncio.to_thread(internet_lookup.search_genius, search_query, token, 5)
-        except Exception as exc:
-            print("Genius search error:", repr(exc))
-            await status.edit_text("جست‌وجوی Genius ناموفق بود. توکن و اتصال اینترنت هاست را بررسی کن.")
-            return
         if not results:
-            await status.edit_text("نتیجه‌ای در Genius پیدا نشد؛ هیچ تگی تغییر نکرد.")
+            await status.edit_text(
+                "No reliable match was found in the available free sources. No tags were changed."
+            )
             return
         context.user_data["internet_candidates"] = results
         rows = []
-        for item in results:
-            label = f"{item.get('title') or 'بدون عنوان'} — {item.get('artist') or 'هنرمند نامشخص'}"
-            rows.append([InlineKeyboardButton(label[:60], callback_data=f"internet:select:{item['id']}")])
-        keyboard = InlineKeyboardMarkup(rows + [[InlineKeyboardButton("❌ لغو", callback_data="internet:cancel")]])
+        for index, item in enumerate(results):
+            label = (
+                f"{item.get('title') or 'Unknown'} — "
+                f"{item.get('artist') or 'Unknown artist'} "
+                f"({item.get('confidence', 'Unverified')})"
+            )
+            rows.append([InlineKeyboardButton(label[:60], callback_data=f"internet:select:{index}")])
+        rows.append([InlineKeyboardButton("❌ Cancel", callback_data="internet:cancel")])
         first = results[0]
-        caption = (
-            "🔎 نتیجه‌های پیدا شده در Genius\n\n"
-            f"🎵 {first.get('title') or '—'}\n"
-            f"👤 {first.get('artist') or '—'}\n"
-            f"💿 {first.get('album') or '—'}\n\n"
-            "اگر نتیجهٔ درست در فهرست است، همان را انتخاب کن."
-        )
+        lines = [
+            "🔎 Research results from free music sources",
+            "",
+            f"🎵 {first.get('title') or '—'}",
+            f"👤 {first.get('artist') or '—'}",
+            f"💿 {first.get('album') or 'Album not found'}",
+            f"📚 Sources: {first.get('source_text') or '—'}",
+            f"🎯 Match: {first.get('confidence') or 'Unverified'}",
+            "",
+            "Choose the correct version:",
+        ]
+        caption = "\\n".join(lines)
+        keyboard = InlineKeyboardMarkup(rows)
         try:
-            if first.get("image"):
-                await query.message.reply_photo(photo=first["image"], caption=caption[:1024], reply_markup=keyboard)
+            if first.get("cover_url"):
+                await query.message.reply_photo(
+                    photo=first["cover_url"], caption=caption[:1024], reply_markup=keyboard
+                )
                 await status.delete()
             else:
                 await status.edit_text(caption, reply_markup=keyboard)
@@ -3806,51 +3822,58 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if data.startswith("internet:select:"):
         try:
-            song_id = int(data.rsplit(":", 1)[1])
-        except ValueError:
-            await query.answer("شناسه نتیجه نامعتبر است", show_alert=True)
+            candidate_index = int(data.rsplit(":", 1)[1])
+            candidates = context.user_data.get("internet_candidates") or []
+            if candidate_index < 0 or candidate_index >= len(candidates):
+                raise ValueError("candidate index out of range")
+            candidate = candidates[candidate_index]
+        except (ValueError, TypeError, IndexError):
+            await query.answer("Invalid result. Search again.", show_alert=True)
             return
-        token = os.getenv("GENIUS_ACCESS_TOKEN", "").strip()
-        await query.answer("در حال بررسی اطلاعات آهنگ…")
-        status = await query.message.reply_text("⏳ در حال دریافت اطلاعات و بررسی ژانر…")
+        await query.answer("Checking selected result…")
+        status = await query.message.reply_text(
+            "⏳ Checking album details, genre, track number and artwork…"
+        )
         try:
-            song = await asyncio.to_thread(internet_lookup.get_genius_song, song_id, token)
+            song = await asyncio.to_thread(internet_lookup.enrich_selected, candidate)
         except Exception as exc:
-            print("Genius song detail error:", repr(exc))
-            await status.edit_text("دریافت اطلاعات آهنگ از Genius ناموفق بود. هیچ تگی تغییر نکرد.")
-            return
-        try:
-            mb = await asyncio.to_thread(
-                internet_lookup.lookup_musicbrainz_metadata,
-                song.get("title", ""), song.get("artist", ""), song.get("album", "")
-            )
-        except Exception as exc:
-            print("MusicBrainz metadata lookup warning:", repr(exc))
-            mb = {}
-        # Prefer exact Genius identity; enrich missing album/release fields from MusicBrainz.
-        for key in ("album", "albumartist", "track", "genre"):
-            if mb.get(key):
-                song[key] = mb[key]
-        if not song.get("year") and mb.get("year"):
-            song["year"] = mb["year"]
-        song["cover_url"] = mb.get("cover_url") or song.get("image", "")
+            print("Selected music result enrichment warning:", repr(exc))
+            song = dict(candidate)
         pending = {
-            **song,
+            "title": song.get("title", ""),
+            "artist": song.get("artist", ""),
+            "album": song.get("album", ""),
+            "albumartist": song.get("albumartist", ""),
+            "year": song.get("year", ""),
+            "genre": song.get("genre", ""),
+            "track": song.get("track", ""),
             "cover": song.get("cover_url", ""),
-            "selected": [key for key in ("cover", "album", "albumartist", "year", "genre", "track", "title", "artist") if song.get(key)],
+            "cover_url": song.get("cover_url", ""),
+            "sources": song.get("sources", []),
+            "source_text": song.get("source_text", ""),
+            "confidence": song.get("confidence", ""),
+            "selected": [
+                key for key in (
+                    "cover", "title", "artist", "album", "albumartist",
+                    "year", "genre", "track"
+                ) if song.get("cover_url" if key == "cover" else key)
+            ],
         }
         context.user_data["internet_pending"] = pending
         text = (
-            "📋 Found metadata / اطلاعات پیدا شده\\n\\n"
-            f"🎵 Title: {song.get('title') or '—'}\\n"
-            f"👤 Artist: {song.get('artist') or '—'}\\n"
+            "📋 Research results\\n\\n"
+            f"🎵 Title: {song.get('title') or 'Not found'}\\n"
+            f"👤 Artist: {song.get('artist') or 'Not found'}\\n"
             f"💿 Album: {song.get('album') or 'Not found'}\\n"
             f"🎙️ Album Artist: {song.get('albumartist') or 'Not found'}\\n"
             f"📅 Year: {song.get('year') or 'Not found'}\\n"
             f"🎼 Genre: {song.get('genre') or 'Not found'}\\n"
             f"🔢 Track Number: {song.get('track') or 'Not found'}\\n"
-            f"🖼️ Cover Art: {'Available' if song.get('cover') else 'Not found'}\\n"
-            "✍️ Lyrics: not fetched; existing Lyrics tag will remain unchanged.\\n\\n"
+            f"🖼️ Cover Art: {'Available' if song.get('cover_url') else 'Not found'}\\n"
+            f"📚 Sources: {pending.get('source_text') or '—'}\\n"
+            f"🎯 Match: {pending.get('confidence') or 'Unverified'}\\n\\n"
+            "Lyrics: no full lyrics are downloaded automatically. "
+            "Existing Lyrics tag remains unchanged.\\n\\n"
             "Select the fields you want to apply:"
         )
         try:
@@ -3858,12 +3881,19 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         except Exception:
             pass
         try:
-            if song.get("image"):
-                await query.message.reply_photo(photo=song["image"], caption=text[:1024], reply_markup=internet_review_keyboard(pending))
+            if song.get("cover_url"):
+                await query.message.reply_photo(
+                    photo=song["cover_url"], caption=text[:1024],
+                    reply_markup=internet_review_keyboard(pending)
+                )
             else:
-                await query.message.reply_text(text, reply_markup=internet_review_keyboard(pending))
+                await query.message.reply_text(
+                    text, reply_markup=internet_review_keyboard(pending)
+                )
         except Exception:
-            await query.message.reply_text(text, reply_markup=internet_review_keyboard(pending))
+            await query.message.reply_text(
+                text, reply_markup=internet_review_keyboard(pending)
+            )
         return
 
     if data.startswith("internet:toggle:"):
