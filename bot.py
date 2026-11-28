@@ -237,15 +237,16 @@ ADMIN_IDS = _parse_admin_ids(os.getenv("ADMIN_IDS", ""))
 MAX_SIZE = 20 * 1024 * 1024
 DATA_DIR = Path(os.getenv("DATA_DIR", "data"))
 DEFAULTS_FILE = DATA_DIR / "user_defaults.json"
-VERSION = "v8.1.2"
+VERSION = "v8.2.0"
 VERSION_CHANGES = [
-    "اصلاح Other Album: سال آهنگ بدون تغییر می‌ماند و سال پیش‌فرض اعمال نمی‌شود",
-    "جایگزینی اتصال اجباری Genius با جست‌وجوی رایگان چندمنبعی",
-    "جست‌وجوی چندمرحله‌ای در Apple/iTunes Search و MusicBrainz بدون API Key",
-    "تطبیق و رتبه‌بندی نتایج و نمایش منبع و میزان تطابق",
-    "استخراج آلبوم، Album Artist، سال، ژانر، شماره ترک و کاور در صورت وجود",
-    "انتخاب مستقل فیلدها و حفظ اطلاعاتی که پیدا نمی‌شوند",
-    "بدون نیاز به API پولی هوش مصنوعی یا Genius token",
+    "موتور تحقیق موسیقی چندمنبعه: Deezer + MusicBrainz + Cover Art Archive (Apple Search فقط fallback)",
+    "حذف وابستگی انحصاری به iTunes؛ هیچ منبعی منبع اصلی نیست",
+    "پشتیبانی اختیاری Discogs و Spotify با کلید محیطی (هرگز اجباری)",
+    "تحلیل‌گر AI اختیاری و ماژولار (OpenAI-compatible) برای رتبه‌بندی نتایج",
+    "نمایش تمیز نتایج با خط‌شکنی واقعی و قالب استاندارد",
+    "اصلاح کامل دکمه Cancel: پاک‌سازی پیام‌ها، بازگشت به منوی ویرایش، بدون تغییر تگ",
+    "ردیابی منبع هر فیلد و نمایش میزان اطمینان",
+    "حفظ کامل Lyrics، Other Album، Single/Album/Archive و تمام قابلیت‌های قبلی",
 ]
 UNRELEASED_COVER_FILE = DATA_DIR / "unreleased_track_cover.jpg"
 ADMIN_REGISTRY_FILE = DATA_DIR / "admin_registry.json"
@@ -3744,7 +3745,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     data = query.data
     path = context.user_data.get("path")
 
-    # ---------- Free multi-source music research (no Genius token required) ----------
+    # ---------- Multi-source music research (v8.2.0) ----------
     if data == "internet:start":
         if not path or not os.path.isfile(path):
             await query.message.reply_text("Audio file is not available.")
@@ -3763,23 +3764,32 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await query.message.reply_text("Song title or artist is required for research.")
             return
         status = await query.message.reply_text(
-            "🔎 Researching music databases…\\n"
-            "Checking free sources: Apple Music Search and MusicBrainz."
+            "🔎 Researching music databases…\n"
+            "Checking free sources: Deezer, MusicBrainz, Cover Art Archive\n"
+            "(optional: Discogs / Spotify / AI if configured)."
         )
+        # Remember message ids so Cancel can clean them up
+        context.user_data["internet_msg_ids"] = [status.message_id]
         try:
             results = await asyncio.to_thread(
                 internet_lookup.research_music, title, artist, album
             )
         except Exception as exc:
             print("Free music research error:", repr(exc))
-            await status.edit_text(
-                "Research services are temporarily unavailable. No tags were changed."
-            )
+            try:
+                await status.edit_text(
+                    "Research services are temporarily unavailable. No tags were changed."
+                )
+            except Exception:
+                pass
             return
         if not results:
-            await status.edit_text(
-                "No reliable match was found in the available free sources. No tags were changed."
-            )
+            try:
+                await status.edit_text(
+                    "No reliable match was found in the available free sources. No tags were changed."
+                )
+            except Exception:
+                pass
             return
         context.user_data["internet_candidates"] = results
         rows = []
@@ -3793,31 +3803,46 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         rows.append([InlineKeyboardButton("❌ Cancel", callback_data="internet:cancel")])
         first = results[0]
         lines = [
-            "🔎 Research results from free music sources",
+            "🔎 MUSIC RESEARCH RESULTS",
             "",
-            f"🎵 {first.get('title') or '—'}",
-            f"👤 {first.get('artist') or '—'}",
-            f"💿 {first.get('album') or 'Album not found'}",
+            "━━━━━━━━━━━━━━━━━━",
+            "",
+            f"🎵 Title: {first.get('title') or '—'}",
+            f"👤 Artist: {first.get('artist') or '—'}",
+            f"💿 Album: {first.get('album') or 'Not found'}",
             f"📚 Sources: {first.get('source_text') or '—'}",
-            f"🎯 Match: {first.get('confidence') or 'Unverified'}",
+            f"🎯 Match Confidence: {first.get('confidence') or 'Unverified'}",
+            f"🧠 AI Analysis: {first.get('ai_analysis') or 'Not configured'}",
+            "",
+            "━━━━━━━━━━━━━━━━━━",
             "",
             "Choose the correct version:",
         ]
-        caption = "\\n".join(lines)
+        caption = "\n".join(lines)
         keyboard = InlineKeyboardMarkup(rows)
+        sent = None
         try:
             if first.get("cover_url"):
-                await query.message.reply_photo(
+                sent = await query.message.reply_photo(
                     photo=first["cover_url"], caption=caption[:1024], reply_markup=keyboard
                 )
-                await status.delete()
+                try:
+                    await status.delete()
+                except Exception:
+                    pass
             else:
                 await status.edit_text(caption, reply_markup=keyboard)
+                sent = status
         except Exception:
             try:
                 await status.edit_text(caption, reply_markup=keyboard)
+                sent = status
             except Exception:
-                await query.message.reply_text(caption, reply_markup=keyboard)
+                sent = await query.message.reply_text(caption, reply_markup=keyboard)
+        if sent is not None:
+            ids = context.user_data.setdefault("internet_msg_ids", [])
+            if sent.message_id not in ids:
+                ids.append(sent.message_id)
         return
 
     if data.startswith("internet:select:"):
@@ -3834,6 +3859,8 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         status = await query.message.reply_text(
             "⏳ Checking album details, genre, track number and artwork…"
         )
+        ids = context.user_data.setdefault("internet_msg_ids", [])
+        ids.append(status.message_id)
         try:
             song = await asyncio.to_thread(internet_lookup.enrich_selected, candidate)
         except Exception as exc:
@@ -3852,6 +3879,8 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "sources": song.get("sources", []),
             "source_text": song.get("source_text", ""),
             "confidence": song.get("confidence", ""),
+            "ai_analysis": song.get("ai_analysis", "Not configured"),
+            "field_sources": song.get("field_sources", {}),
             "selected": [
                 key for key in (
                     "cover", "title", "artist", "album", "albumartist",
@@ -3860,40 +3889,30 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             ],
         }
         context.user_data["internet_pending"] = pending
-        text = (
-            "📋 Research results\\n\\n"
-            f"🎵 Title: {song.get('title') or 'Not found'}\\n"
-            f"👤 Artist: {song.get('artist') or 'Not found'}\\n"
-            f"💿 Album: {song.get('album') or 'Not found'}\\n"
-            f"🎙️ Album Artist: {song.get('albumartist') or 'Not found'}\\n"
-            f"📅 Year: {song.get('year') or 'Not found'}\\n"
-            f"🎼 Genre: {song.get('genre') or 'Not found'}\\n"
-            f"🔢 Track Number: {song.get('track') or 'Not found'}\\n"
-            f"🖼️ Cover Art: {'Available' if song.get('cover_url') else 'Not found'}\\n"
-            f"📚 Sources: {pending.get('source_text') or '—'}\\n"
-            f"🎯 Match: {pending.get('confidence') or 'Unverified'}\\n\\n"
-            "Lyrics: no full lyrics are downloaded automatically. "
-            "Existing Lyrics tag remains unchanged.\\n\\n"
-            "Select the fields you want to apply:"
-        )
+        text = internet_lookup.format_research_result(song, pending)
         try:
             await status.delete()
+            if status.message_id in ids:
+                ids.remove(status.message_id)
         except Exception:
             pass
+        sent = None
         try:
             if song.get("cover_url"):
-                await query.message.reply_photo(
+                sent = await query.message.reply_photo(
                     photo=song["cover_url"], caption=text[:1024],
                     reply_markup=internet_review_keyboard(pending)
                 )
             else:
-                await query.message.reply_text(
+                sent = await query.message.reply_text(
                     text, reply_markup=internet_review_keyboard(pending)
                 )
         except Exception:
-            await query.message.reply_text(
+            sent = await query.message.reply_text(
                 text, reply_markup=internet_review_keyboard(pending)
             )
+        if sent is not None:
+            ids.append(sent.message_id)
         return
 
     if data.startswith("internet:toggle:"):
@@ -3909,7 +3928,10 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             selected.add(key)
         pending["selected"] = list(selected)
         context.user_data["internet_pending"] = pending
-        await query.message.edit_reply_markup(reply_markup=internet_review_keyboard(pending))
+        try:
+            await query.message.edit_reply_markup(reply_markup=internet_review_keyboard(pending))
+        except Exception:
+            pass
         return
 
     if data in ("internet:apply", "internet:all"):
@@ -3940,15 +3962,55 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             applied.append(f"{key}: {value}")
         if "cover" not in selected and context.user_data.get("original_cover"):
             restore_cover_from_backup(path, context.user_data["original_cover"])
+        # Clean up research messages
+        chat_id = query.message.chat_id
+        for mid in list(context.user_data.get("internet_msg_ids") or []):
+            try:
+                await context.bot.delete_message(chat_id=chat_id, message_id=mid)
+            except Exception:
+                pass
+        try:
+            await query.message.delete()
+        except Exception:
+            pass
         context.user_data.pop("internet_pending", None)
+        context.user_data.pop("internet_candidates", None)
+        context.user_data.pop("internet_msg_ids", None)
         await query.message.reply_text("✅ اطلاعات انتخاب‌شده اعمال شد:\n" + "\n".join(applied))
         await show_editor(update, context, is_album=context.user_data.get("editing_album_track", False))
         return
 
     if data == "internet:cancel":
+        # 1. Clear temporary selection state
         context.user_data.pop("internet_pending", None)
         context.user_data.pop("internet_candidates", None)
-        await query.message.reply_text("جست‌وجوی اینترنت لغو شد؛ هیچ تگی تغییر نکرد.")
+        # 2. Delete research / selection messages
+        chat_id = query.message.chat_id
+        for mid in list(context.user_data.get("internet_msg_ids") or []):
+            try:
+                await context.bot.delete_message(chat_id=chat_id, message_id=mid)
+            except Exception:
+                pass
+        context.user_data.pop("internet_msg_ids", None)
+        # 3. Try to delete the current message (results or review keyboard)
+        try:
+            await query.message.delete()
+        except Exception:
+            try:
+                await query.message.edit_reply_markup(reply_markup=None)
+            except Exception:
+                pass
+        # 4. Confirm cancellation and restore main editor for the same file
+        try:
+            await context.bot.send_message(
+                chat_id=chat_id,
+                text="جست‌وجوی اینترنت لغو شد؛ هیچ تگی تغییر نکرد.",
+            )
+        except Exception:
+            pass
+        # 5. Re-show the main editor menu (path / edit state remain intact)
+        if path and os.path.isfile(path):
+            await show_editor(update, context, is_album=context.user_data.get("editing_album_track", False))
         return
 
     # ---------- Other Album ----------

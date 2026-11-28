@@ -1,36 +1,58 @@
-# Music Tag Bot v8.1.2
+# Music Tag Bot v8.2.0
 
-## v8.1.2 — Free Multi-Source Music Research
-- Removes the mandatory Genius integration and `GENIUS_ACCESS_TOKEN` requirement.
-- `Connect to Internet` now searches free public sources: Apple/iTunes Search and MusicBrainz.
-- Performs up to three distinct iTunes search passes plus one MusicBrainz recording search, then ranks and merges candidate results.
-- Shows source provenance and a heuristic match-confidence label; this is a similarity score, not a guarantee.
-- On candidate selection, MusicBrainz can enrich genre, album artist, track position and Cover Art Archive artwork when available.
-- No paid AI API key is required. This version uses deterministic matching and source aggregation, not an LLM.
-- Full copyrighted lyrics are not fetched or written; existing Lyrics tags remain untouched.
-- Missing values never overwrite existing tags.
+Telegram bot for editing MP3 tags, researching music metadata from multiple free sources, album/archive workflows, audio fingerprinting and more.
 
-### Environment
-Required existing variables remain unchanged:
-- `BOT_TOKEN`
-- `OWNER_ID` (as used by the existing deployment)
+## v8.2.0 — Multi-Source Music Research
 
-No `GENIUS_ACCESS_TOKEN` or OpenAI API key is required.
+### What changed
+- **iTunes is no longer a primary source.** Research now starts with **Deezer** and **MusicBrainz** (+ Cover Art Archive). Apple Search remains only as a non-blocking fallback.
+- Optional **Discogs** and **Spotify** when the corresponding environment keys are set.
+- Optional **AI ranking** (OpenAI-compatible) — fully modular; the bot works without any AI key.
+- Clean result messages with real line breaks and a standard layout.
+- **Cancel** properly clears research messages and returns to the main editor without changing any tags.
+- All previous features (Single / Album / Archive modes, Other Album rules, Lyrics field, scanners, admin panel, …) are preserved.
+
+### Required environment variables
+| Variable   | Description          |
+|------------|----------------------|
+| `BOT_TOKEN`| Telegram bot token   |
+| `OWNER_ID` | Numeric owner user id|
+
+### Optional environment variables
+| Variable | Description |
+|----------|-------------|
+| `DATA_DIR` | Data directory (default `data`) |
+| `DISCOGS_TOKEN` | Discogs personal access token |
+| `DISCOGS_KEY` + `DISCOGS_SECRET` | Discogs application credentials |
+| `SPOTIFY_CLIENT_ID` + `SPOTIFY_CLIENT_SECRET` | Spotify client-credentials |
+| `AI_API_KEY` | OpenAI-compatible API key for candidate ranking |
+| `AI_BASE_URL` | Base URL (default `https://api.openai.com/v1`) |
+| `AI_MODEL` | Model name (default `gpt-4o-mini`) |
+
+### Enabling AI (optional)
+1. Obtain an API key from any provider that implements the OpenAI Chat Completions API.
+2. Set:
+   ```bash
+   export AI_API_KEY=sk-...
+   # optional:
+   export AI_BASE_URL=https://api.openai.com/v1
+   export AI_MODEL=gpt-4o-mini
+   ```
+3. Restart the bot. The research results will show `🧠 AI Analysis: Completed` when the call succeeds.
+4. If the key is missing or the call fails, deterministic ranking continues normally — no paid request is forced.
 
 ### Free-source limitations
-- Free catalog coverage varies, especially for regional and independent releases.
-- MusicBrainz asks clients to keep requests near one request per second.
-- Apple/iTunes Search results are not guaranteed to include every track or metadata field.
-- Match confidence is a heuristic ranking aid; verify the chosen release before applying tags.
+- Catalog coverage varies, especially for regional and independent releases.
+- MusicBrainz rate-limit ≈ 1 request per second is respected.
+- Match confidence is a heuristic; always verify before applying tags.
+- Full copyrighted lyrics are **never** downloaded or written. Existing Lyrics tags stay unchanged.
 
+### Quick start
+```bash
+pip install -r requirements.txt
+export BOT_TOKEN=...
+export OWNER_ID=...
+python bot.py
+```
 
-
-# v8.1.1
-
-- اصلاح Other Album: مقدار Year فعلی بدون تغییر می‌ماند و مقدار پیش‌فرض سال (از جمله 2026) اعمال نمی‌شود.
-- تغییر نام دکمه به Connect to Internet.
-- گسترش جست‌وجو با MusicBrainz برای Album، Album Artist، Genre و Track Number.
-- دریافت کاور از Cover Art Archive یا تصویر Genius در صورت دسترس بودن و امکان انتخاب مستقل آن.
-- امکان انتخاب مستقل Title، Artist، Album، Album Artist، Year، Genre، Track Number و Cover Art یا Apply All.
-- فیلدهای پیدا نشده اعمال نمی‌شوند و مقدار قبلی آن‌ها حفظ می‌شود.
-- Lyrics همچنان به‌صورت خودکار دریافت نمی‌شود.
+See `CHANGELOG_v8.2.0.md` for the full list of changes and remaining limitations.
