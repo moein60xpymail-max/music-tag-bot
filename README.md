@@ -1,6 +1,17 @@
-# Music Tag Bot v8.2.1
+# Music Tag Bot v8.2.2
 
 Telegram bot for editing MP3 tags, researching music metadata from multiple free sources, album/archive workflows, audio fingerprinting and more.
+
+## v8.2.2 — Unified status messages (Album + Self-Scan)
+
+Album Mode and Archive Self-Scan now use the **same single progress dashboard** as ordinary Archive Mode (Source A/B):
+
+- One status message is sent at the start of intake.
+- Each received file only **edits** that message (counts + last file name).
+- No per-track notification messages.
+- Final state shows «عملیات پایان یافت»; Check / Finish removes the status message and continues to the correct next step.
+
+See `CHANGELOG_v8.2.2.md` and `TEST_REPORT_v8.2.2.md`.
 
 ## v8.2.1 — Lyrics inside Connect to Internet
 

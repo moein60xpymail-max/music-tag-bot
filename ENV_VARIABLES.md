@@ -1,4 +1,4 @@
-# Environment variables — Music Tag Bot v8.2.1
+# Environment variables — Music Tag Bot v8.2.2
 
 ## Required
 BOT_TOKEN=          # Telegram bot token from @BotFather
@@ -19,7 +19,7 @@ AI_API_KEY=                 # OpenAI-compatible API key
 AI_BASE_URL=https://api.openai.com/v1
 AI_MODEL=gpt-4o-mini
 
-## Lyrics (v8.2.1)
+## Lyrics (v8.2.2)
 No environment variable is required for lyrics.
 Lyrics are fetched from the public LRCLIB API (https://lrclib.net).
 - Free, no API key

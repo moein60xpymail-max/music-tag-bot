@@ -2571,7 +2571,13 @@ async def update_progress_dashboard(message, context, operation, *, outcome=None
         context.user_data.pop("progress_dashboard", None)
         return
     # Do not fabricate a percentage: during open-ended uploads Telegram gives no total count.
-    title = {"album": "📥 دریافت آهنگ‌های آلبوم", "summary": "📊 دریافت آهنگ‌ها برای خلاصه", "archive_a": "📥 دریافت منبع A", "archive_b": "📥 دریافت منبع B"}.get(operation, "⚙️ پردازش فایل‌ها")
+    title = {
+        "album": "📥 دریافت آهنگ‌های آلبوم",
+        "summary": "📊 دریافت آهنگ‌ها برای خلاصه",
+        "archive_a": "📥 دریافت منبع A",
+        "archive_b": "📥 دریافت منبع B",
+        "self_scan": "📥 دریافت آهنگ‌های آرشیو (Self-Scan)",
+    }.get(operation, "⚙️ پردازش فایل‌ها")
     lines = [title, "", f"📦 فایل‌های ثبت‌شده: {state['received']}",
              f"✅ موفق: {state['success']}   |   ⏭ دانلودنشده: {state['skipped']}   |   ❌ خطا: {state['failed']}",
              f"🎵 آخرین فایل: {escape_html(state['current'])}"]
@@ -2586,6 +2592,11 @@ async def update_progress_dashboard(message, context, operation, *, outcome=None
     elif operation in {"archive_a", "archive_b"}:
         is_a = operation == "archive_a"
         keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("پایان منبع A" if is_a else "پایان منبع B", callback_data="arch:finish_a" if is_a else "arch:finish_b")]])
+    elif operation == "self_scan":
+        keyboard = InlineKeyboardMarkup([
+            [InlineKeyboardButton("🔍 شروع اسکن آرشیو", callback_data="sscan:run")],
+            [InlineKeyboardButton("✅ پایان دریافت", callback_data="sscan:intake_done")],
+        ])
     if not state.get("message_id"):
         sent = await context.bot.send_message(chat_id=message.chat_id, text=text, parse_mode=ParseMode.HTML, reply_markup=keyboard)
         state["message_id"] = sent.message_id
@@ -2784,10 +2795,7 @@ async def receive_audio(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 "summary_duration": duration, "downloaded": False,
                 "file_size": file_size, "file_id": document.file_id,
             })
-            await message.reply_text(
-                f"⚠️ ترک {idx} رد شد (حجم بیش از ۲۰MB): {Path(name_al).name}",
-                reply_markup=album_uploading_keyboard(),
-            )
+            # Unified status only — no per-file notification (matches Archive Mode).
             try:
                 await update_progress_dashboard(message, context, "album", outcome="skipped", track_name=name_al)
             except Exception as dash_exc:
@@ -2810,16 +2818,7 @@ async def receive_audio(update: Update, context: ContextTypes.DEFAULT_TYPE):
             except OSError:
                 pass
             label = name_al or f"فایل ارسالی شماره {attempt}"
-            try:
-                await message.reply_text(
-                    failed_media_message(label, e, stage),
-                    reply_markup=album_uploading_keyboard(),
-                )
-            except Exception:
-                await message.reply_text(
-                    f"❌ دریافت ترک ناموفق بود: {label}",
-                    reply_markup=album_uploading_keyboard(),
-                )
+            # Unified status only — no per-file error spam (matches Archive Mode).
             try:
                 await update_progress_dashboard(message, context, "album", outcome="failed", track_name=label)
             except Exception as dash_exc:
@@ -2845,13 +2844,7 @@ async def receive_audio(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "file_id": document.file_id,
             "media_group_id": getattr(message, "media_group_id", None),
         })
-        count = len(context.user_data["album_tracks"])
-        await message.reply_text(
-            f"✅ ترک {idx} دریافت شد: {Path(name_al).stem}\n"
-            f"📦 تعداد ترک‌های آلبوم تا الان: {count}\n"
-            "ادامه بده یا Finish Uploading را بزن.",
-            reply_markup=album_uploading_keyboard(),
-        )
+        # Unified status: only edit the single progress dashboard (no per-file messages).
         try:
             await update_progress_dashboard(message, context, "album", outcome="success", track_name=name_al)
         except Exception as dash_exc:
@@ -2967,16 +2960,24 @@ async def receive_audio(update: Update, context: ContextTypes.DEFAULT_TYPE):
             if user:
                 self_scan.save_state(DATA_DIR, user.id, st)
             context.user_data["self_scan"] = st
-            await message.reply_text(
-                f"✅ به Self-Scan اضافه شد: #{item['number']} — {item.get('title') or Path(name).stem}\n"
-                f"جمع: {len(st['tracks'])} آهنگ. وقتی تمام شد «شروع اسکن آرشیو» را بزن.",
-                reply_markup=self_scan_keyboard(),
-            )
+            # Unified status: single editable progress message (same as Archive Mode).
+            track_label = item.get("title") or Path(name).stem
+            try:
+                await update_progress_dashboard(
+                    message, context, "self_scan",
+                    outcome="success", track_name=track_label,
+                )
+            except Exception as dash_exc:
+                print("self_scan progress dashboard error:", repr(dash_exc))
         else:
-            await message.reply_text(
-                "این فایل قبلاً در Self-Scan ثبت شده است.",
-                reply_markup=self_scan_keyboard(),
-            )
+            # Duplicate: do not spam a new message; refresh dashboard if present.
+            try:
+                await update_progress_dashboard(
+                    message, context, "self_scan",
+                    track_name=f"(تکراری) {Path(name).stem}",
+                )
+            except Exception as dash_exc:
+                print("self_scan progress dashboard error:", repr(dash_exc))
         return
 
     if (
@@ -4265,6 +4266,25 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 reply_markup=self_scan_keyboard(),
             )
             return
+        if data == "sscan:intake_done":
+            # Check / finish intake: remove status message and return to Self-Scan menu.
+            chat_id = query.message.chat_id
+            await finish_progress_dashboard(context, "self_scan", keep=False)
+            try:
+                await safe_delete_message(query.message)
+            except Exception:
+                pass
+            st = get_self_scan(context, user_id)
+            n = len((st or {}).get("tracks") or [])
+            await context.bot.send_message(
+                chat_id=chat_id,
+                text=(
+                    f"✅ دریافت آهنگ‌های آرشیو پایان یافت.\nجمع ثبت‌شده: {n} آهنگ.\n"
+                    "از منوی زیر «شروع اسکن آرشیو» را بزن یا ادامه بده."
+                ),
+                reply_markup=self_scan_keyboard(),
+            )
+            return
         if data == "sscan:run":
             if not user_id:
                 return
@@ -4280,15 +4300,19 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     reply_markup=self_scan_keyboard(),
                 )
                 return
-            sent = await query.message.reply_text(
-                f"⏳ Self-Scan شروع شد برای {len(st['tracks'])} آهنگ…",
+            # Close the intake progress dashboard before starting the scan.
+            chat_id = query.message.chat_id
+            await finish_progress_dashboard(context, "self_scan", keep=False)
+            sent = await context.bot.send_message(
+                chat_id=chat_id,
+                text=f"⏳ Self-Scan شروع شد برای {len(st['tracks'])} آهنگ…",
                 reply_markup=InlineKeyboardMarkup(
                     [[InlineKeyboardButton("⏹ لغو", callback_data="sscan:cancel")]]
                 ),
             )
             context.user_data["self_scan_cancel"] = False
             task = asyncio.create_task(
-                self_scan_run_worker(context, user_id, query.message.chat_id, sent.message_id)
+                self_scan_run_worker(context, user_id, chat_id, sent.message_id)
             )
             context.user_data["self_scan_task"] = task
             return
@@ -4459,6 +4483,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             context.user_data["self_scan"] = st
             if user_id:
                 self_scan.save_state(DATA_DIR, user_id, st)
+            await finish_progress_dashboard(context, "self_scan", keep=False)
             await query.message.reply_text(
                 "نشست Self-Scan پاک شد.",
                 reply_markup=self_scan_keyboard(),
@@ -5387,10 +5412,11 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             shutil.rmtree(album_folder, ignore_errors=True)
         for k in ("album_mode", "editing_album_track", "album_tracks", "main_artists", "album_name",
                   "album_folder", "album_summary_draft", "album_summary_confirmed", "waiting",
-                  "af_album_tracks", "album_selected"):
+                  "af_album_tracks", "album_selected", "album_seen_message_ids", "album_receive_attempt"):
             context.user_data.pop(k, None)
         context.user_data["album_mode"] = False
         context.user_data["waiting"] = None
+        await finish_progress_dashboard(context, "album", keep=False)
         await safe_delete_message(query.message)
         await query.message.chat.send_message(
             "✅ از حالت آلبوم خارج شدی.",
