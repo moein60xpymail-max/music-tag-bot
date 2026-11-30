@@ -1,6 +1,6 @@
-# Music Tag Bot v8.3.1
+# Music Tag Bot v8.3.2
 
-## v8.3.1 — Persian Roulette UI and cleaner navigation
+## v8.3.2 — Persian Roulette UI and cleaner navigation
 
 - Renames the main-menu entry to **🎡 گردونه آرتیست‌ها** and localizes the Roulette screens.
 - Roulette navigation now edits the current screen instead of stacking a new menu message for each submenu.
@@ -10,7 +10,7 @@
 - Spin animation is longer, shows artist names with an ease-out rhythm, and ends on the exact artist already committed to the spin result.
 - Existing JSON automatic/manual backup and restore behavior is preserved.
 
-See `CHANGELOG_v8.3.1.md` and `TEST_REPORT_v8.3.1.md`.
+See `CHANGELOG_v8.3.2.md` and `TEST_REPORT_v8.3.2.md`.
 
 
 ## v8.3.0 — Archive Roulette + JSON Backup/Restore
@@ -94,3 +94,11 @@ python bot.py
 ```
 
 See `CHANGELOG_v8.2.1.md` for the full list of changes and remaining limitations.
+
+
+## v8.3.2 — Archive Roulette archived-list management
+- Fixed visible literal `\\n` sequences in artist-add messages.
+- Added direct bulk insertion into the archived list.
+- Added paginated archived-artist deletion by inline buttons, with confirmation.
+- Added exact-name typed deletion as an alternative, also requiring confirmation.
+- Existing backup/restore and roulette behavior remain unchanged.

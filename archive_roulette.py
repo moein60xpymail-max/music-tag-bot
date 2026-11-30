@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 SCHEMA_VERSION = 1
-APP_VERSION = "8.3.1"
+APP_VERSION = "8.3.2"
 STATUSES = {"active", "removed", "archived"}
 
 class RouletteError(ValueError):
@@ -110,7 +110,9 @@ class ArchiveRouletteStore:
         }
         return result
 
-    def add_artists(self, user_id: int, names: list[str]) -> tuple[list[dict[str, Any]], int]:
+    def add_artists(self, user_id: int, names: list[str], status: str = "active") -> tuple[list[dict[str, Any]], int]:
+        if status not in STATUSES:
+            raise RouletteError("وضعیت آرتیست برای ثبت معتبر نیست.")
         data = self.load(user_id)
         existing = {a["name"].casefold() for a in data["artists"]}
         added = []
@@ -129,7 +131,7 @@ class ArchiveRouletteStore:
                 continue
             existing.add(key)
             added.append({
-                "id": uuid.uuid4().hex, "name": name, "status": "active",
+                "id": uuid.uuid4().hex, "name": name, "status": status,
                 "added_at": now, "updated_at": now,
             })
         if not added and not skipped:

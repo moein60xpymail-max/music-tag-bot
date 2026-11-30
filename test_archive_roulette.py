@@ -25,6 +25,21 @@ class ArchiveRouletteTests(unittest.TestCase):
         self.assertEqual(skipped, 1)
         self.assertEqual(len(self.store.load(self.uid)["artists"]), 2)
 
+    def test_bulk_add_directly_as_archived(self):
+        added, skipped = self.store.add_artists(
+            self.uid, ["Archived A", "Archived B"], status="archived"
+        )
+        self.assertEqual(len(added), 2)
+        self.assertEqual(skipped, 0)
+        self.assertTrue(all(a["status"] == "archived" for a in self.store.load(self.uid)["artists"]))
+
+    def test_archived_artist_can_be_deleted_without_touching_others(self):
+        archived, _ = self.store.add_artists(self.uid, ["Done Artist"], status="archived")
+        active = self.store.add_artist(self.uid, "Active Artist")
+        self.store.delete_artist(self.uid, archived[0]["id"])
+        artists = self.store.load(self.uid)["artists"]
+        self.assertEqual([(a["name"], a["status"]) for a in artists], [("Active Artist", "active")])
+
     def test_spin_records_history_and_returns_artist(self):
         artist = self.store.add_artist(self.uid, "Artist A")
         result = self.store.spin(self.uid)
