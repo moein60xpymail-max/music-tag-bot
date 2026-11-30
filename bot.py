@@ -238,15 +238,20 @@ ADMIN_IDS = _parse_admin_ids(os.getenv("ADMIN_IDS", ""))
 MAX_SIZE = 20 * 1024 * 1024
 DATA_DIR = Path(os.getenv("DATA_DIR", "data"))
 DEFAULTS_FILE = DATA_DIR / "user_defaults.json"
-VERSION = "v8.3.0"
+VERSION = "v8.3.1"
 VERSION_CHANGES = [
+    "فارسی‌سازی کامل منوی گردونه آرتیست‌ها",
+    "بازطراحی ناوبری گردونه با ویرایش پیام قبلی به‌جای ارسال منوهای تکراری",
+    "افزودن مرحلهٔ تأیید برای افزودن آرتیست و پاک کردن تاریخچه",
+    "صفحهٔ مستقل تاریخچه با امکان پاک‌سازی تأییدشده",
+    "بهبود انیمیشن چرخش با نمایش نام‌ها و توقف تدریجی روی نتیجهٔ واقعی",
     "افزودن ماژول مستقل Archive Roulette برای انتخاب تصادفی آرتیست",
     "مدیریت آرتیست‌های فعال، خارج‌شده و آرشیوشده با شناسه‌های ثابت",
     "ثبت تاریخچه و آخرین نتیجهٔ چرخش",
     "بکاپ JSON خودکار پس از هر انتخاب موفق و ارسال به گفت‌وگوی خصوصی",
     "بکاپ JSON دستی و بازیابی با اعتبارسنجی فایل و تأیید کاربر",
     "ارسال بکاپ اضطراری پیش از جایگزینی اطلاعات در Restore",
-    "هماهنگ‌سازی شماره نسخه در bot.py و config.py روی 8.3.0",
+    "هماهنگ‌سازی شماره نسخه در فایل‌های اصلی روی 8.3.1",
     "حفظ قابلیت‌های قبلی نسخه‌های 8.2.0 تا 8.2.2",
 ]
 UNRELEASED_COVER_FILE = DATA_DIR / "unreleased_track_cover.jpg"
@@ -954,7 +959,7 @@ def roulette_result_keyboard(artist_id: str) -> InlineKeyboardMarkup:
         [InlineKeyboardButton("🏁 علامت‌گذاری به‌عنوان تکمیل‌شده", callback_data=f"arou:status:archived:{artist_id}")],
         [InlineKeyboardButton("✅ نگه‌داشتن در گردونه", callback_data=f"arou:status:active:{artist_id}")],
         [InlineKeyboardButton("🎡 چرخش مجدد", callback_data="arou:spin")],
-        [InlineKeyboardButton("🔙 منوی گردونه", callback_data="arou:menu")],
+        [InlineKeyboardButton("🔙 بازگشت به گردونه", callback_data="arou:menu")],
     ])
 
 
@@ -974,7 +979,7 @@ def roulette_list_keyboard(items, status: str, page: int = 0) -> InlineKeyboardM
         nav.append(InlineKeyboardButton("بعدی ➡️", callback_data=f"arou:listpage:{status}:{page+1}"))
     if nav:
         rows.append(nav)
-    rows.append([InlineKeyboardButton("🔙 منوی گردونه", callback_data="arou:menu")])
+    rows.append([InlineKeyboardButton("🔙 بازگشت به گردونه", callback_data="arou:menu")])
     return InlineKeyboardMarkup(rows)
 
 
@@ -995,9 +1000,63 @@ def roulette_manage_keyboard(items, page: int = 0) -> InlineKeyboardMarkup:
         rows.append(nav)
     rows.extend([
         [InlineKeyboardButton("➕ افزودن آرتیست", callback_data="arou:add")],
-        [InlineKeyboardButton("🔙 منوی گردونه", callback_data="arou:menu")],
+        [InlineKeyboardButton("🔙 بازگشت به گردونه", callback_data="arou:menu")],
     ])
     return InlineKeyboardMarkup(rows)
+
+
+async def roulette_edit(query, text, reply_markup=None, parse_mode=None):
+    """Keep Archive Roulette navigation inside one editable Telegram message."""
+    try:
+        await query.message.edit_text(text, reply_markup=reply_markup, parse_mode=parse_mode)
+    except BadRequest as exc:
+        if "Message is not modified" not in str(exc):
+            raise
+
+
+def roulette_add_action_keyboard(include_add: bool = False) -> ReplyKeyboardMarkup:
+    rows = []
+    if include_add:
+        rows.append([KeyboardButton("➕ افزودن آرتیست‌ها")])
+    rows.append([KeyboardButton("❌ لغو")])
+    return ReplyKeyboardMarkup(rows, resize_keyboard=True, one_time_keyboard=False, is_persistent=True)
+
+
+async def roulette_delete_saved_screen(context, user_data):
+    chat_id = user_data.get("arou_screen_chat_id")
+    message_id = user_data.get("arou_screen_message_id")
+    if chat_id and message_id:
+        try:
+            await context.bot.delete_message(chat_id=chat_id, message_id=message_id)
+        except TelegramError:
+            pass
+
+
+async def roulette_hide_add_keyboard(context, chat_id):
+    try:
+        temporary = await context.bot.send_message(chat_id, "⌨️", reply_markup=ReplyKeyboardRemove())
+        try:
+            await context.bot.delete_message(chat_id=chat_id, message_id=temporary.message_id)
+        except TelegramError:
+            pass
+    except TelegramError:
+        pass
+
+
+async def roulette_edit_saved_prompt(context, user_data, text, reply_markup=None):
+    chat_id = user_data.get("arou_screen_chat_id")
+    message_id = user_data.get("arou_screen_message_id")
+    if chat_id and message_id:
+        try:
+            await context.bot.edit_message_text(
+                chat_id=chat_id, message_id=message_id, text=text,
+                reply_markup=reply_markup
+            )
+            return True
+        except TelegramError:
+            pass
+    return False
+
 
 async def send_roulette_backup(chat_id, context, kind="auto"):
     store = get_roulette_store()
@@ -1006,8 +1065,8 @@ async def send_roulette_backup(chat_id, context, kind="auto"):
     bio.name = archive_roulette.backup_filename(kind)
     await context.bot.send_document(
         chat_id=chat_id, document=bio, filename=bio.name,
-        caption=("🤖 بکاپ خودکار Archive Roulette پس از انتخاب آرتیست." if kind == "auto"
-                 else "📦 بکاپ دستی Archive Roulette"),
+        caption=("🤖 بکاپ خودکار گردونه پس از انتخاب آرتیست." if kind == "auto"
+                 else "📦 بکاپ دستی گردونهٔ آرتیست‌ها"),
     )
 
 
@@ -1019,7 +1078,7 @@ def main_reply_keyboard() -> ReplyKeyboardMarkup:
         [KeyboardButton("📚 حالت آرشیو")],
         [KeyboardButton("📊 خلاصه آهنگ‌ها")],
         [KeyboardButton("⚙️ تگ‌های پیش‌فرض")],
-        [KeyboardButton("🎯 Archive Roulette")],
+        [KeyboardButton("🎡 گردونه آرتیست‌ها")],
     ]
     return ReplyKeyboardMarkup(keyboard, resize_keyboard=True)
 
@@ -2740,7 +2799,7 @@ async def receive_audio(update: Update, context: ContextTypes.DEFAULT_TYPE):
             raw = await download_as_bytearray_retry(tg_file)
             payload = json.loads(bytes(raw).decode("utf-8-sig"))
             if not isinstance(payload, dict) or payload.get("backup_type") != "archive_roulette":
-                raise archive_roulette.RouletteError("این فایل بکاپ Archive Roulette نیست.")
+                raise archive_roulette.RouletteError("این فایل بکاپ گردونهٔ آرتیست‌ها نیست.")
             if payload.get("schema_version") != archive_roulette.SCHEMA_VERSION:
                 raise archive_roulette.RouletteError("نسخهٔ ساختار فایل بکاپ پشتیبانی نمی‌شود.")
             pending = get_roulette_store().validate(payload.get("data"))
@@ -2748,15 +2807,20 @@ async def receive_audio(update: Update, context: ContextTypes.DEFAULT_TYPE):
             context.user_data["waiting"] = None
             count = len(pending["artists"])
             active = sum(a["status"] == "active" for a in pending["artists"])
-            await message.reply_text(
-                f"📥 بکاپ معتبر است.\n\nآرتیست‌ها: {count}\nفعال: {active}\n"
-                f"تاریخچهٔ انتخاب: {len(pending['history'])}\nنسخهٔ بکاپ: {payload.get('app_version','نامشخص')}\n\n"
-                "با تأیید، اطلاعات فعلی Archive Roulette جایگزین می‌شوند.",
-                reply_markup=InlineKeyboardMarkup([
+            await roulette_edit_saved_prompt(
+                context, context.user_data,
+                f"📥 بکاپ معتبر است.\\n\\nآرتیست‌ها: {count}\\nفعال: {active}\\n"
+                f"تاریخچهٔ انتخاب: {len(pending['history'])}\\nنسخهٔ بکاپ: {payload.get('app_version','نامشخص')}\\n\\n"
+                "با تأیید، اطلاعات فعلی گردونه جایگزین می‌شوند.",
+                InlineKeyboardMarkup([
                     [InlineKeyboardButton("✅ تأیید و بازیابی", callback_data="arou:restore_confirm")],
                     [InlineKeyboardButton("❌ لغو", callback_data="arou:restore_cancel")],
-                ]),
+                ])
             )
+            try:
+                await message.delete()
+            except TelegramError:
+                pass
         except (json.JSONDecodeError, UnicodeDecodeError):
             await message.reply_text("❌ فایل JSON خراب یا نامعتبر است؛ اطلاعات فعلی تغییر نکرد.")
         except archive_roulette.RouletteError as exc:
@@ -3321,8 +3385,10 @@ async def receive_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if text == "💿 حالت آلبوم":
         await album_command(update, context)
         return
-    if text in {"🎯 Archive Roulette", "Archive Roulette"}:
-        await update.message.reply_text("🎯 منوی Archive Roulette", reply_markup=archive_roulette_keyboard())
+    if text in {"🎡 گردونه آرتیست‌ها", "گردونه آرتیست‌ها", "🎯 Archive Roulette", "Archive Roulette"}:
+        context.user_data["waiting"] = None
+        await update.message.reply_text("🎡 گردونه آرتیست‌ها", reply_markup=archive_roulette_keyboard())
+
         return
     if text == "📊 خلاصه آهنگ‌ها":
         context.user_data["summary_session"] = {"tracks": []}
@@ -3359,22 +3425,92 @@ async def receive_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     waiting = context.user_data.get("waiting")
-    if waiting == "archive_roulette_add":
-        context.user_data["waiting"] = None
+    if waiting in {"archive_roulette_add", "archive_roulette_add_confirm"}:
+        uid = update.effective_user.id
+        is_cancel = text.strip() in {"❌ لغو", "لغو", "/cancel"}
+        if is_cancel:
+            context.user_data["waiting"] = None
+            context.user_data.pop("archive_roulette_add_pending", None)
+            await roulette_delete_saved_screen(context, context.user_data)
+            try: await update.message.delete()
+            except TelegramError: pass
+            await roulette_hide_add_keyboard(context, uid)
+            menu = await context.bot.send_message(uid, "🎡 گردونه آرتیست‌ها", reply_markup=archive_roulette_keyboard())
+            context.user_data["arou_screen_chat_id"] = menu.chat_id
+            context.user_data["arou_screen_message_id"] = menu.message_id
+            return
+
+        if waiting == "archive_roulette_add_confirm":
+            if text.strip() != "➕ افزودن آرتیست‌ها":
+                try: await update.message.delete()
+                except TelegramError: pass
+                return
+            names = context.user_data.pop("archive_roulette_add_pending", [])
+            skipped_before = int(context.user_data.pop("archive_roulette_add_skipped", 0) or 0)
+            context.user_data["waiting"] = None
+            try:
+                added, skipped = get_roulette_store().add_artists(uid, names)
+                skipped += skipped_before
+                summary = f"✅ تعداد آرتیست‌های اضافه‌شده: {len(added)}"
+                if skipped:
+                    summary += f"\\n⏭️ تکراری یا نامعتبر: {skipped}"
+                if added:
+                    summary += "\\n\\n" + "\\n".join(f"• {item['name']}" for item in added[:35])
+                    if len(added) > 35:
+                        summary += f"\\n• و {len(added)-35} آرتیست دیگر"
+            except archive_roulette.RouletteError as exc:
+                summary = f"❌ {exc}"
+            await roulette_delete_saved_screen(context, context.user_data)
+            try: await update.message.delete()
+            except TelegramError: pass
+            await roulette_hide_add_keyboard(context, uid)
+            menu = await context.bot.send_message(uid, summary + "\\n\\n🎡 گردونه آرتیست‌ها", reply_markup=archive_roulette_keyboard())
+            context.user_data["arou_screen_chat_id"] = menu.chat_id
+            context.user_data["arou_screen_message_id"] = menu.message_id
+            return
+
+        # First input: validate and stage names without writing them yet.
         try:
-            names = [line.strip() for line in text.splitlines() if line.strip()]
-            added, skipped = get_roulette_store().add_artists(update.effective_user.id, names)
-            preview = "\n".join(f"• {item['name']}" for item in added[:40])
-            if len(added) > 40:
-                preview += f"\n• و {len(added)-40} آرتیست دیگر"
-            await update.message.reply_text(
-                f"✅ تعداد آرتیست‌های اضافه‌شده: {len(added)}\n"
-                f"⏭️ تکراری/نامعتبر و ردشده: {skipped}"
-                + (f"\n\n{preview}" if preview else ""),
-                reply_markup=archive_roulette_keyboard(),
+            raw_names = [" ".join(line.strip().split()) for line in text.splitlines() if line.strip()]
+            current = get_roulette_store().load(uid)
+            existing = {a["name"].casefold() for a in current["artists"]}
+            staged, seen = [], set()
+            skipped = 0
+            for name in raw_names:
+                key = name.casefold()
+                if len(name) > 100 or key in existing or key in seen:
+                    skipped += 1
+                    continue
+                seen.add(key)
+                staged.append(name)
+            if not staged:
+                try: await update.message.delete()
+                except TelegramError: pass
+                await roulette_edit_saved_prompt(
+                    context, context.user_data,
+                    "❌ نام جدید و معتبری پیدا نشد. نام آرتیست را دوباره بفرست."
+                )
+                return
+            context.user_data["archive_roulette_add_pending"] = staged
+            context.user_data["archive_roulette_add_skipped"] = skipped
+            context.user_data["waiting"] = "archive_roulette_add_confirm"
+            preview = "\\n".join(f"• {name}" for name in staged[:35])
+            if len(staged) > 35:
+                preview += f"\\n• و {len(staged)-35} آرتیست دیگر"
+            body = f"🔎 آرتیست‌های آمادهٔ افزودن: {len(staged)}"
+            if skipped:
+                body += f"\\n⏭️ نام تکراری یا نامعتبر: {skipped}"
+            body += "\\n\\n" + preview + "\\n\\nبرای ثبت فهرست، دکمهٔ «افزودن آرتیست‌ها» را بزن."
+            await roulette_delete_saved_screen(context, context.user_data)
+            try: await update.message.delete()
+            except TelegramError: pass
+            preview_msg = await context.bot.send_message(
+                uid, body, reply_markup=roulette_add_action_keyboard(True)
             )
+            context.user_data["arou_screen_chat_id"] = preview_msg.chat_id
+            context.user_data["arou_screen_message_id"] = preview_msg.message_id
         except archive_roulette.RouletteError as exc:
-            await update.message.reply_text(f"❌ {exc}", reply_markup=archive_roulette_keyboard())
+            await roulette_edit_saved_prompt(context, context.user_data, f"❌ {exc}\\nنام آرتیست را دوباره بفرست.")
         return
 
     await clear_active_prompt(update, context)
@@ -3893,7 +4029,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     data = query.data
     path = context.user_data.get("path")
 
-    # ---------- Archive Roulette (v8.3.0) ----------
+    # ---------- Archive Roulette (v8.3.1) ----------
     if isinstance(data, str) and data.startswith("arou:"):
         uid = update.effective_user.id
         store = get_roulette_store()
@@ -3901,27 +4037,49 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             if data == "arou:noop":
                 return
             if data == "arou:menu":
-                await query.message.reply_text("🎯 منوی Archive Roulette", reply_markup=archive_roulette_keyboard())
+                context.user_data["waiting"] = None
+                await roulette_edit(query, "🎡 گردونه آرتیست‌ها", archive_roulette_keyboard())
                 return
+
             if data == "arou:add":
                 context.user_data["waiting"] = "archive_roulette_add"
-                await query.message.reply_text(
-                    "نام آرتیست‌ها را بفرست؛ می‌توانی چند نام را هرکدام در یک خط وارد کنی. "
-                    "نام‌های تکراری نادیده گرفته می‌شوند. برای لغو /cancel را بزن."
+                context.user_data.pop("archive_roulette_add_pending", None)
+                try:
+                    await query.message.delete()
+                except TelegramError:
+                    pass
+                prompt = await context.bot.send_message(
+                    chat_id=uid,
+                    text="➕ افزودن آرتیست\\n\\nنام یک یا چند آرتیست را بفرست. برای افزودن چند نفر، هر نام را در یک خط بنویس.\\nپس از بررسی فهرست، دکمهٔ افزودن یا لغو را از پایین صفحه انتخاب کن.",
+                    reply_markup=roulette_add_action_keyboard(False),
                 )
+                context.user_data["arou_screen_chat_id"] = prompt.chat_id
+                context.user_data["arou_screen_message_id"] = prompt.message_id
                 return
+
+            if data == "arou:add_cancel":
+                context.user_data["waiting"] = None
+                context.user_data.pop("archive_roulette_add_pending", None)
+                await roulette_delete_saved_screen(context, context.user_data)
+                await roulette_hide_add_keyboard(context, uid)
+                menu = await context.bot.send_message(uid, "🎡 گردونه آرتیست‌ها", reply_markup=archive_roulette_keyboard())
+                context.user_data["arou_screen_chat_id"] = menu.chat_id
+                context.user_data["arou_screen_message_id"] = menu.message_id
+                return
+
             if data == "arou:manage" or data.startswith("arou:managepage:"):
                 page = int(data.rsplit(":", 1)[1]) if data.startswith("arou:managepage:") else 0
                 current = store.load(uid)
-                await query.message.reply_text(
+                body = (
                     f"🧰 مدیریت آرتیست‌ها\nتعداد کل: {len(current['artists'])}\n"
                     f"فعال: {sum(a['status']=='active' for a in current['artists'])}\n"
                     f"خارج‌شده: {sum(a['status']=='removed' for a in current['artists'])}\n"
                     f"آرشیوشده: {sum(a['status']=='archived' for a in current['artists'])}\n\n"
-                    "برای حذف دائمی، روی نام آرتیست بزن.",
-                    reply_markup=roulette_manage_keyboard(current["artists"], page),
+                    "برای حذف دائمی، روی نام آرتیست بزن."
                 )
+                await roulette_edit(query, body, roulette_manage_keyboard(current["artists"], page))
                 return
+
             if data.startswith("arou:listpage:"):
                 _, _, status, page_text = data.split(":", 3)
                 page = int(page_text)
@@ -3933,35 +4091,93 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 page = 0
             if status is not None:
                 if status not in archive_roulette.STATUSES:
-                    await query.answer("فهرست نامعتبر", show_alert=True); return
+                    await query.answer("فهرست نامعتبر است.", show_alert=True)
+                    return
                 current = store.load(uid)
                 items = [a for a in current["artists"] if a["status"] == status]
                 title = {"active":"🟢 آرتیست‌های فعال","removed":"🚫 آرتیست‌های خارج‌شده","archived":"🏁 آرتیست‌های آرشیوشده"}[status]
-                body = "\n".join(f"{i+1}. {a['name']}" for i,a in enumerate(items[:100])) or "این فهرست خالی است."
-                await query.message.reply_text(f"{title} ({len(items)}) — صفحه {page+1}\n\n{body}", reply_markup=roulette_list_keyboard(items, status, page))
+                body = "\n".join(f"{i+1+page*20}. {a['name']}" for i,a in enumerate(items[page*20:(page+1)*20])) or "این فهرست خالی است."
+                await roulette_edit(query, f"{title} ({len(items)})\nصفحه {page+1}\n\n{body}", roulette_list_keyboard(items, status, page))
                 return
+
             if data == "arou:history":
                 current = store.load(uid)
-                rows = current["history"][-20:]
-                body = "\n".join(f"{i+1}. {r.get('artist_name','—')} — {time.strftime('%Y-%m-%d %H:%M', time.localtime(int(r.get('selected_at',0))))}" for i,r in enumerate(rows))
-                await query.message.reply_text("📜 آخرین انتخاب‌ها:\n\n" + (body or "هنوز انتخابی ثبت نشده."), reply_markup=archive_roulette_keyboard())
+                rows = current["history"][-50:]
+                body = "\n".join(
+                    f"{len(current['history'])-len(rows)+i+1}. {r.get('artist_name','—')} — "
+                    f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(int(r.get('selected_at',0))))}"
+                    for i, r in enumerate(rows)
+                )
+                keyboard = InlineKeyboardMarkup([
+                    [InlineKeyboardButton("🗑 پاک کردن تاریخچه", callback_data="arou:history_clear")],
+                    [InlineKeyboardButton("🔙 بازگشت به گردونه", callback_data="arou:menu")],
+                ])
+                await roulette_edit(query, "📜 تاریخچهٔ چرخش‌ها\n\n" + (body or "هنوز انتخابی ثبت نشده."), keyboard)
                 return
+
+            if data == "arou:history_clear":
+                await roulette_edit(
+                    query, "⚠️ آیا مطمئنی تمام تاریخچهٔ چرخش‌ها پاک شود؟\n\nاین کار فهرست آرتیست‌ها و وضعیت آن‌ها را تغییر نمی‌دهد.",
+                    InlineKeyboardMarkup([
+                        [InlineKeyboardButton("✅ بله، پاک کن", callback_data="arou:history_clear_confirm")],
+                        [InlineKeyboardButton("❌ خیر، لغو", callback_data="arou:history_clear_cancel")],
+                    ])
+                )
+                return
+
+            if data == "arou:history_clear_cancel":
+                current = store.load(uid)
+                rows = current["history"][-50:]
+                body = "\n".join(
+                    f"{len(current['history'])-len(rows)+i+1}. {r.get('artist_name','—')} — "
+                    f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(int(r.get('selected_at',0))))}"
+                    for i, r in enumerate(rows)
+                )
+                await roulette_edit(query, "📜 تاریخچهٔ چرخش‌ها\n\n" + (body or "هنوز انتخابی ثبت نشده."),
+                    InlineKeyboardMarkup([
+                        [InlineKeyboardButton("🗑 پاک کردن تاریخچه", callback_data="arou:history_clear")],
+                        [InlineKeyboardButton("🔙 بازگشت به گردونه", callback_data="arou:menu")],
+                    ]))
+                return
+
+            if data == "arou:history_clear_confirm":
+                store.clear_history(uid)
+                await roulette_edit(query, "🗑 تاریخچه با موفقیت پاک شد.", archive_roulette_keyboard())
+                return
+
             if data == "arou:spin":
                 current = store.load(uid)
                 if not any(a["status"] == "active" for a in current["artists"]):
-                    await query.message.reply_text("گردونه هنوز آرتیست فعال ندارد. ابتدا آرتیست اضافه کن.", reply_markup=archive_roulette_keyboard())
+                    await roulette_edit(query, "گردونه هنوز آرتیست فعالی ندارد. ابتدا آرتیست اضافه کن.", archive_roulette_keyboard())
                     return
-                status_msg = await query.message.reply_text("🎡 گردونه در حال چرخش است...")
-                if current.get("settings", {}).get("animation", True):
-                    for frame in ("🎡 در حال چرخش ·", "🎡 در حال چرخش · ·", "🎡 در حال چرخش · · ·"):
-                        await asyncio.sleep(0.35)
-                        try: await status_msg.edit_text(frame)
-                        except TelegramError: pass
+                # Commit the real random result first; the animation must land on this exact artist.
                 result = store.spin(uid)
                 artist = result["artist"]
-                await status_msg.edit_text(
-                    f"🎉 نتیجهٔ گردونه:\n\n**{escape_md(artist['name'])}**\n\n"
-                    f"تعداد آرتیست‌های فعال باقی‌مانده: {sum(a['status']=='active' for a in result['data']['artists'])}",
+                active_names = [a["name"] for a in result["data"]["artists"] if a["status"] == "active"]
+                frames = []
+                for i in range(13):
+                    if active_names:
+                        frames.append(active_names[(i * 7 + i * i) % len(active_names)])
+                if frames:
+                    frames[-1] = artist["name"]
+                await roulette_edit(query, "🎡 گردونه آرتیست‌ها\n\nآماده‌ای؟", None)
+                total_steps = len(frames)
+                for i, name in enumerate(frames):
+                    # Ease-out timing: fast at first, gradually slower near the stop.
+                    delay = 0.20 + (i / max(1, total_steps - 1)) ** 2 * 0.95
+                    await asyncio.sleep(delay)
+                    try:
+                        await query.message.edit_text(
+                            f"🎡 گردونه در حال چرخش است...\n\n"
+                            f"✨ {escape_md(name)} ✨\n\n"
+                            f"{'🔹' * (1 + (i % 4))}",
+                            parse_mode=ParseMode.MARKDOWN
+                        )
+                    except TelegramError:
+                        pass
+                await query.message.edit_text(
+                    f"🎉 نتیجهٔ گردونه\n\n🏆 **{escape_md(artist['name'])}**\n\n"
+                    f"آرتیست‌های فعال: {sum(a['status']=='active' for a in result['data']['artists'])}",
                     parse_mode=ParseMode.MARKDOWN,
                     reply_markup=roulette_result_keyboard(artist["id"]),
                 )
@@ -3969,78 +4185,89 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     await send_roulette_backup(uid, context, "auto")
                 except Exception as backup_exc:
                     print("Archive Roulette auto-backup delivery failed:", repr(backup_exc))
-                    await query.message.reply_text("⚠️ انتخاب ثبت شد، اما ارسال فایل بکاپ خودکار ناموفق بود. از گزینهٔ بکاپ دستی استفاده کن.")
+                    await context.bot.send_message(chat_id=uid, text="⚠️ انتخاب ثبت شد، اما ارسال بکاپ خودکار ناموفق بود. از گزینهٔ بکاپ دستی استفاده کن.")
                 return
+
             if data.startswith("arou:status:"):
                 _, _, status, artist_id = data.split(":", 3)
                 item = store.set_status(uid, artist_id, status)
-                label = {"active":"در گردونه باقی ماند","removed":"از گردونه خارج شد","archived":"به‌عنوان آرشیوشده ثبت شد"}[status]
-                await query.message.reply_text(f"✅ {item['name']} {label}.", reply_markup=archive_roulette_keyboard())
+                label = {"active":"در گردونه باقی ماند","removed":"از گردونه خارج شد","archived":"به‌عنوان تکمیل‌شده ثبت شد"}[status]
+                await roulette_edit(query, f"✅ {item['name']} {label}.", archive_roulette_keyboard())
                 return
+
             if data.startswith("arou:delete:"):
                 artist_id = data.rsplit(":",1)[1]
                 context.user_data["archive_roulette_delete_pending"] = artist_id
                 current = store.load(uid)
                 target = next((a for a in current["artists"] if a["id"] == artist_id), None)
                 if not target:
-                    await query.message.reply_text("آرتیست پیدا نشد؛ فهرست را دوباره باز کن.")
+                    await roulette_edit(query, "آرتیست پیدا نشد؛ فهرست را دوباره باز کن.", archive_roulette_keyboard())
                     return
-                await query.message.reply_text(
-                    f"آیا مطمئنی «{target['name']}» به‌طور دائمی از فهرست اصلی حذف شود؟",
-                    reply_markup=InlineKeyboardMarkup([
+                await roulette_edit(
+                    query, f"⚠️ آیا مطمئنی «{target['name']}» به‌طور دائمی از فهرست اصلی حذف شود؟",
+                    InlineKeyboardMarkup([
                         [InlineKeyboardButton("🗑 بله، حذف دائمی", callback_data="arou:delete_confirm")],
-                        [InlineKeyboardButton("لغو", callback_data="arou:delete_cancel")],
-                    ]),
+                        [InlineKeyboardButton("❌ لغو", callback_data="arou:delete_cancel")],
+                    ])
                 )
                 return
+
             if data == "arou:delete_cancel":
                 context.user_data.pop("archive_roulette_delete_pending", None)
-                await query.message.reply_text("حذف لغو شد.", reply_markup=archive_roulette_keyboard())
+                await roulette_edit(query, "حذف لغو شد.", archive_roulette_keyboard())
                 return
             if data == "arou:delete_confirm":
                 artist_id = context.user_data.pop("archive_roulette_delete_pending", None)
                 if not artist_id:
-                    await query.message.reply_text("درخواست حذف معتبر نیست.")
+                    await roulette_edit(query, "درخواست حذف معتبر نیست.", archive_roulette_keyboard())
                     return
                 store.delete_artist(uid, artist_id)
-                await query.message.reply_text("🗑 آرتیست از فهرست اصلی حذف شد.", reply_markup=archive_roulette_keyboard())
+                await roulette_edit(query, "🗑 آرتیست از فهرست اصلی حذف شد.", archive_roulette_keyboard())
                 return
+
             if data == "arou:backup":
                 try:
                     await send_roulette_backup(uid, context, "manual")
-                    await query.message.reply_text("✅ فایل بکاپ دستی ارسال شد.")
+                    await roulette_edit(query, "✅ فایل بکاپ دستی ارسال شد.", archive_roulette_keyboard())
                 except Exception as exc:
                     print("Archive Roulette manual backup failed:", repr(exc))
-                    await query.message.reply_text("❌ ساخت یا ارسال بکاپ ناموفق بود. دوباره تلاش کن.")
+                    await roulette_edit(query, "❌ ساخت یا ارسال بکاپ ناموفق بود. دوباره تلاش کن.", archive_roulette_keyboard())
                 return
+
             if data == "arou:restore":
                 context.user_data["waiting"] = "archive_roulette_restore_file"
-                await query.message.reply_text("فایل JSON بکاپ Archive Roulette را به‌صورت Document بفرست. اطلاعات فعلی تا زمان تأیید تغییر نمی‌کند.")
+                context.user_data["arou_screen_chat_id"] = query.message.chat_id
+                context.user_data["arou_screen_message_id"] = query.message.message_id
+                await roulette_edit(query, "📥 فایل بکاپ JSON گردونه را به‌صورت Document بفرست. اطلاعات فعلی تا زمان تأیید تغییر نمی‌کند.",
+                    InlineKeyboardMarkup([[InlineKeyboardButton("❌ لغو", callback_data="arou:restore_cancel")]]))
                 return
+
             if data == "arou:restore_cancel":
+                context.user_data["waiting"] = None
                 context.user_data.pop("archive_roulette_restore_pending", None)
-                await query.message.reply_text("بازیابی لغو شد؛ اطلاعات فعلی بدون تغییر باقی ماند.", reply_markup=archive_roulette_keyboard())
+                await roulette_edit(query, "بازیابی لغو شد؛ اطلاعات فعلی بدون تغییر باقی ماند.", archive_roulette_keyboard())
                 return
+
             if data == "arou:restore_confirm":
                 payload = context.user_data.pop("archive_roulette_restore_pending", None)
                 if not payload:
-                    await query.message.reply_text("فایل آمادهٔ بازیابی پیدا نشد. دوباره فایل را ارسال کن.")
+                    await roulette_edit(query, "فایل آمادهٔ بازیابی پیدا نشد. دوباره فایل را ارسال کن.", archive_roulette_keyboard())
                     return
-                # Send a rollback snapshot before replacing current data.
                 try:
                     await send_roulette_backup(uid, context, "before_restore")
                 except Exception as exc:
                     print("Archive Roulette rollback backup delivery failed:", repr(exc))
-                    await query.message.reply_text("❌ نتوانستم بکاپ اضطراری از وضعیت فعلی بفرستم؛ بازیابی برای ایمنی انجام نشد.")
+                    await roulette_edit(query, "❌ نتوانستم بکاپ اضطراری از وضعیت فعلی بفرستم؛ بازیابی برای ایمنی انجام نشد.", archive_roulette_keyboard())
                     return
                 store.import_payload(uid, payload)
-                await query.message.reply_text("✅ اطلاعات Archive Roulette با موفقیت بازیابی شد.", reply_markup=archive_roulette_keyboard())
+                await roulette_edit(query, "✅ اطلاعات گردونه با موفقیت بازیابی شد.", archive_roulette_keyboard())
                 return
+
         except archive_roulette.RouletteError as exc:
-            await query.message.reply_text(f"❌ {exc}", reply_markup=archive_roulette_keyboard())
+            await roulette_edit(query, f"❌ {exc}", archive_roulette_keyboard())
         except Exception as exc:
             print("Archive Roulette callback error:", repr(exc))
-            await query.message.reply_text("❌ عملیات گردونه ناموفق بود. اطلاعات ذخیره‌شده تغییر داده نشد.")
+            await roulette_edit(query, "❌ عملیات گردونه ناموفق بود. اطلاعات ذخیره‌شده تغییر داده نشد.", archive_roulette_keyboard())
         return
 
     # ---------- Multi-source music research (v8.2.0) ----------

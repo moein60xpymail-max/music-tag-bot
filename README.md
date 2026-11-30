@@ -1,4 +1,17 @@
-# Music Tag Bot v8.3.0
+# Music Tag Bot v8.3.1
+
+## v8.3.1 — Persian Roulette UI and cleaner navigation
+
+- Renames the main-menu entry to **🎡 گردونه آرتیست‌ها** and localizes the Roulette screens.
+- Roulette navigation now edits the current screen instead of stacking a new menu message for each submenu.
+- Add Artist follows the same bottom Telegram keyboard pattern as channel selection: send one or multiple names, then confirm with **➕ افزودن آرتیست‌ها** or cancel with **❌ لغو** before saving.
+- The add result updates the same screen; duplicate or invalid names are reported.
+- History has its own screen, a Back button, and a two-step Clear History confirmation. Clearing history does not remove artists or change their statuses.
+- Spin animation is longer, shows artist names with an ease-out rhythm, and ends on the exact artist already committed to the spin result.
+- Existing JSON automatic/manual backup and restore behavior is preserved.
+
+See `CHANGELOG_v8.3.1.md` and `TEST_REPORT_v8.3.1.md`.
+
 
 ## v8.3.0 — Archive Roulette + JSON Backup/Restore
 

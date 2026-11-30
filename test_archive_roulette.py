@@ -71,6 +71,16 @@ class ArchiveRouletteTests(unittest.TestCase):
             self.store.import_payload(self.uid, payload)
         self.assertEqual(self.store.load(self.uid)["artists"][0]["name"], "Keep Me")
 
+    def test_clear_history_preserves_artist_roster_and_statuses(self):
+        artist = self.store.add_artist(self.uid, "Artist A")
+        self.store.spin(self.uid)
+        self.store.set_status(self.uid, artist["id"], "removed")
+        cleared = self.store.clear_history(self.uid)
+        self.assertEqual(cleared["history"], [])
+        self.assertIsNone(cleared["last_result_id"])
+        self.assertEqual(cleared["artists"][0]["id"], artist["id"])
+        self.assertEqual(cleared["artists"][0]["status"], "removed")
+
     def test_delete_is_permanent_and_unknown_status_rejected(self):
         artist = self.store.add_artist(self.uid, "Artist A")
         self.store.delete_artist(self.uid, artist["id"])

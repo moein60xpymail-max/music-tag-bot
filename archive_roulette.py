@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 SCHEMA_VERSION = 1
-APP_VERSION = "8.3.0"
+APP_VERSION = "8.3.1"
 STATUSES = {"active", "removed", "archived"}
 
 class RouletteError(ValueError):
@@ -179,6 +179,14 @@ class ArchiveRouletteStore:
         data["last_result_id"] = entry["id"]
         self.save(user_id, data)
         return {"artist": chosen, "history": entry, "data": self.load(user_id)}
+
+    def clear_history(self, user_id: int) -> dict[str, Any]:
+        """Clear spin history without changing the artist roster or statuses."""
+        data = self.load(user_id)
+        data["history"] = []
+        data["last_result_id"] = None
+        self.save(user_id, data)
+        return data
 
     def export_payload(self, user_id: int, backup_kind: str = "manual") -> dict[str, Any]:
         data = self.load(user_id)
