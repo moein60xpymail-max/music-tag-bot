@@ -1,4 +1,4 @@
-# Environment variables — Music Tag Bot v8.2.2
+# Environment variables — Music Tag Bot v8.3.0
 
 ## Required
 BOT_TOKEN=          # Telegram bot token from @BotFather

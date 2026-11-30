@@ -1,4 +1,19 @@
-# Music Tag Bot v8.2.2
+# Music Tag Bot v8.3.0
+
+## v8.3.0 — Archive Roulette + JSON Backup/Restore
+
+- Adds a dedicated **Archive Roulette** entry to the main menu.
+- Stores artists per Telegram user with stable IDs and three states: active, removed, archived.
+- Supports spin, single or newline-separated bulk artist entry, paginated lists, restore an artist to the active pool, mark completed, delete from the master list, and view recent spin history.
+- Sends one JSON backup to the user's private bot chat after each successful spin.
+- Provides manual JSON backup at any time; adding/removing artists or changing status does not trigger an automatic backup.
+- Restores only validated Archive Roulette JSON files. The user must confirm before replacement, and the bot sends a rollback backup first.
+- Roulette data is stored under `DATA_DIR/archive_roulette/`; Telegram chat backups are the portable off-host copies.
+
+**Important:** live Telegram delivery and end-to-end flows require deployment with a real bot token. Static and local unit tests do not prove Telegram network delivery.
+
+See `CHANGELOG_v8.3.0.md` and `TEST_REPORT_v8.3.0.md`.
+
 
 Telegram bot for editing MP3 tags, researching music metadata from multiple free sources, album/archive workflows, audio fingerprinting and more.
 
