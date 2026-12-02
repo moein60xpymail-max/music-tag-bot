@@ -242,13 +242,13 @@ ADMIN_IDS = _parse_admin_ids(os.getenv("ADMIN_IDS", ""))
 MAX_SIZE = 20 * 1024 * 1024
 DATA_DIR = Path(os.getenv("DATA_DIR", "data"))
 DEFAULTS_FILE = DATA_DIR / "user_defaults.json"
-VERSION = "v8.3.6"
+VERSION = "v8.3.7"
 VERSION_CHANGES = [
-    "ارسال Media Group آلبوم از طریق Source 1 بدون دانلود مجدد فایل",
-    "گروه‌بندی ۴ تا ۱۰ ترک با حفظ ترتیب و بدون گروه کمتر از ۴",
-    "ذخیره پایدار وضعیت عملیات و امکان ادامه پس از Restart",
-    "پاک‌سازی پیام‌های Source 1 فقط پس از ارسال موفق تمام گروه‌ها",
-    "حفظ کامل ارسال تکی Album / Single / Archive بدون تغییر",
+    "افزودن کانال Source جداگانه با دستور /addsource برای Media Group",
+    "دستور /sources و نمایش Source در /channelstatus",
+    "Media Group فقط از کانال Source استفاده می‌کند؛ Channel 1/2 بدون تغییر",
+    "رفع ناوبری منوی Tags و Default Tags (حذف منوی قبلی هنگام رفتن به تب جدید)",
+    "رفع منوی Unreleased Track: حذف منو و بازگشت صحیح در هر سه گزینه",
 ]
 UNRELEASED_COVER_FILE = DATA_DIR / "unreleased_track_cover.jpg"
 ADMIN_REGISTRY_FILE = DATA_DIR / "admin_registry.json"
@@ -1730,9 +1730,15 @@ async def admin_callback_handler(update: Update, context: ContextTypes.DEFAULT_T
         uid = query.from_user.id if query.from_user else None
         ch1 = get_af_channel(context, "1", uid)
         ch2 = get_af_channel(context, "2", uid)
+        chs = get_af_channel(context, "source", uid)
         def fmt(ch):
             return f"تنظیم‌شده: {ch.get('title') or ch.get('chat_id')} ({ch.get('chat_id')})" if ch else "تنظیم نشده"
-        await query.message.reply_text("📢 وضعیت کانال‌ها\n\nMain: " + fmt(ch1) + "\nFull Archive: " + fmt(ch2) + "\n\nبرای تغییر: /setchannel1 و /setchannel2")
+        await query.message.reply_text(
+            "📢 وضعیت کانال‌ها\n\nMain: " + fmt(ch1)
+            + "\nFull Archive: " + fmt(ch2)
+            + "\nSource: " + fmt(chs)
+            + "\n\nبرای تغییر: /setchannel1 ، /setchannel2 و /addsource"
+        )
     elif data == "admin:storage":
         ensure_data_dir()
         usage = shutil.disk_usage(str(DATA_DIR))
@@ -1947,7 +1953,14 @@ async def _start_channel_setup(update: Update, context: ContextTypes.DEFAULT_TYP
         await message.reply_text("🔒 فقط مالک یا ادمین Auto Forward می‌تواند کانال مقصد را تنظیم کند.")
         return
     context.user_data["waiting"] = f"set_auto_forward_channel:{slot}"
-    slot_name = "کانال اصلی (Main Channel)" if slot == "1" else "کانال Full Archive"
+    if slot == "1":
+        slot_name = "کانال اصلی (Main Channel)"
+    elif slot == "2":
+        slot_name = "کانال Full Archive"
+    elif slot == "source":
+        slot_name = "کانال Source (Media Group staging)"
+    else:
+        slot_name = f"کانال {slot}"
     try:
         markup = channel_picker_keyboard(slot)
         await message.reply_text(
@@ -1981,7 +1994,8 @@ async def channelstatus_command(update: Update, context: ContextTypes.DEFAULT_TY
     uid = update.effective_user.id if update.effective_user else None
     ch1 = get_af_channel(context, "1", uid)
     ch2 = get_af_channel(context, "2", uid)
-    lines = ["📢 وضعیت کانال‌های Auto Forward\n"]
+    chs = get_af_channel(context, "source", uid)
+    lines = ["📢 وضعیت کانال‌ها\n"]
     if ch1:
         lines.append(f"۱) Main: `{ch1['chat_id']}` — {escape_md(ch1.get('title') or '—')}")
     else:
@@ -1990,8 +2004,37 @@ async def channelstatus_command(update: Update, context: ContextTypes.DEFAULT_TY
         lines.append(f"۲) Full Archive: `{ch2['chat_id']}` — {escape_md(ch2.get('title') or '—')}")
     else:
         lines.append("۲) Full Archive: تنظیم نشده (/setchannel2)")
+    if chs:
+        lines.append(f"۳) Source: `{chs['chat_id']}` — {escape_md(chs.get('title') or '—')}")
+    else:
+        lines.append("۳) Source: تنظیم نشده (/addsource)")
     lines.append("\nتنظیمات هر کاربر جداگانه و در فایل پایدار ذخیره می‌شوند.")
     await update.message.reply_text("\n".join(lines), parse_mode=ParseMode.MARKDOWN)
+
+
+async def addsource_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await _start_channel_setup(update, context, "source")
+
+
+async def sources_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    uid = update.effective_user.id if update.effective_user else None
+    chs = get_af_channel(context, "source", uid)
+    if chs:
+        text = (
+            "📋 وضعیت کانال Source\n\n"
+            f"• عنوان: {chs.get('title') or '—'}\n"
+            f"• شناسه: `{chs['chat_id']}`\n\n"
+            "این کانال فقط برای Media Group آلبوم (staging موقت) استفاده می‌شود.\n"
+            "برای تغییر: /addsource"
+        )
+    else:
+        text = (
+            "📋 وضعیت کانال Source\n\n"
+            "❌ هنوز کانال Source تنظیم نشده است.\n"
+            "برای تنظیم، دستور /addsource را اجرا کن.\n\n"
+            "کانال Source فقط برای مسیر Media Group آلبوم استفاده می‌شود و از Channel 1/2 جدا است."
+        )
+    await update.message.reply_text(text, parse_mode=ParseMode.MARKDOWN)
 
 
 async def tag_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -4085,7 +4128,14 @@ async def receive_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         actor = uid if uid is not None else "unknown"
         log_admin_activity(f"SET_CHANNEL slot={slot} chat_id={chat.id} actor={actor}")
         context.user_data["waiting"] = None
-        slot_name = "Main Channel" if slot == "1" else "Full Archive"
+        if slot == "1":
+            slot_name = "Main Channel"
+        elif slot == "2":
+            slot_name = "Full Archive"
+        elif slot == "source":
+            slot_name = "Source Channel"
+        else:
+            slot_name = f"Channel {slot}"
         await update.message.reply_text(
             f"✅ کانال {slot_name} تنظیم شد.\n"
             f"• عنوان: {title}\n"
@@ -4451,6 +4501,25 @@ async def receive_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context.user_data["waiting"] = None
         await update.message.reply_text(
             f"✅ پیش‌فرض `{escape_md(key)}` برای حالت `{escape_md(mode)}` ذخیره شد: `{escape_md(value)}`",
+            parse_mode=ParseMode.MARKDOWN,
+        )
+        # Return to the defaults fields menu for this mode
+        user_defaults = get_user_defaults(user_id)
+        current = user_defaults[mode]
+        text_lines = [f"⚙️ Current **{mode}** defaults:\n"]
+        for k in DEFAULT_FIELD_ORDER:
+            mstate = _default_mode(current, k)
+            if mstate == "remove":
+                state = "🗑 Remove"
+            elif mstate == "keep":
+                state = "⏸ Keep"
+            else:
+                state = f"✅ Apply `{escape_md(current.get(k, ''))}`"
+            text_lines.append(f"• {FIELDS.get(k, k)}: {state}")
+        text_lines.append("\nدکمه وضعیت را بزن تا بین Apply / Keep / Remove جابه‌جا شوی. دکمه ✏️ برای ویرایش مقدار Apply است.")
+        await update.message.reply_text(
+            "\n".join(text_lines),
+            reply_markup=defaults_fields_keyboard(mode, current),
             parse_mode=ParseMode.MARKDOWN,
         )
         return
@@ -5172,11 +5241,12 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await query.message.reply_text("کاور پیش‌فرض حذف شد.")
         return
     if data == "unrel:replace":
+        await safe_delete_message(query.message)
         if not path or not os.path.exists(path):
-            await query.message.reply_text("فایل آهنگ در دسترس نیست.")
+            await query.message.chat.send_message("فایل آهنگ در دسترس نیست.")
             return
         if not UNRELEASED_COVER_FILE.exists():
-            await query.message.reply_text("هنوز کاور پیش‌فرضی ثبت نشده است.")
+            await query.message.chat.send_message("هنوز کاور پیش‌فرضی ثبت نشده است.")
             return
         try:
             image_data = normalize_cover(UNRELEASED_COVER_FILE.read_bytes())
@@ -5186,21 +5256,24 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             set_tag(path, "album", "Unreleased Track")
         except Exception as exc:
             print("Unreleased cover apply error:", exc)
-            await query.message.reply_text("اعمال کاور انجام نشد؛ فایل اصلی دست‌نخورده باقی نماند؟ لطفاً دوباره امتحان کن.")
+            await query.message.chat.send_message("اعمال کاور انجام نشد؛ فایل اصلی دست‌نخورده باقی نماند؟ لطفاً دوباره امتحان کن.")
             return
-        await query.message.reply_text("✅ تگ Unreleased Track و کاور پیش‌فرض روی همین آهنگ اعمال شد.")
+        await query.message.chat.send_message("✅ تگ Unreleased Track و کاور پیش‌فرض روی همین آهنگ اعمال شد.")
         await show_editor(update, context, is_album=context.user_data.get("editing_album_track", False))
         return
     if data == "unrel:keep":
+        await safe_delete_message(query.message)
         if not path or not os.path.exists(path):
-            await query.message.reply_text("فایل آهنگ در دسترس نیست.")
+            await query.message.chat.send_message("فایل آهنگ در دسترس نیست.")
             return
         set_tag(path, "album", "Unreleased Track")
-        await query.message.reply_text("✅ تگ Unreleased Track اعمال شد؛ کاور فعلی بدون تغییر ماند.")
+        await query.message.chat.send_message("✅ تگ Unreleased Track اعمال شد؛ کاور فعلی بدون تغییر ماند.")
         await show_editor(update, context, is_album=context.user_data.get("editing_album_track", False))
         return
     if data == "unrel:cancel":
-        await query.message.reply_text("عملیات Unreleased Track لغو شد؛ هیچ تغییری اعمال نشد.")
+        await safe_delete_message(query.message)
+        await query.message.chat.send_message("عملیات Unreleased Track لغو شد؛ هیچ تغییری اعمال نشد.")
+        await show_editor(update, context, is_album=context.user_data.get("editing_album_track", False))
         return
 
     if data == "summary:finish":
@@ -6843,7 +6916,9 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
     if data == "unrel:no_cover":
-        await query.message.reply_text("ابتدا از منوی مدیریت کاور، یک تصویر پیش‌فرض ثبت کن.")
+        await safe_delete_message(query.message)
+        await query.message.chat.send_message("ابتدا از منوی مدیریت کاور، یک تصویر پیش‌فرض ثبت کن.")
+        await show_editor(update, context, is_album=context.user_data.get("editing_album_track", False))
         return
 
     if data == "album:all":
@@ -7105,15 +7180,15 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             )
             return
 
-        # ---- Album Media Group via Source 1 (independent path) ----
+        # ---- Album Media Group via dedicated Source Channel (independent path) ----
         if data.startswith("autofw:album_mg_send:"):
             slot = data.rsplit(":", 1)[-1]
             dest = get_af_channel(context, slot, uid)
-            source1 = get_af_channel(context, "1", uid)
+            source1 = get_af_channel(context, "source", uid)
             if not source1:
                 await query.message.reply_text(
-                    "کانال Source 1 (اسلات ۱) تنظیم نشده است.\n"
-                    "برای Media Group ابتدا /setchannel1 را برای کانال واسطه تنظیم کن."
+                    "کانال Source تنظیم نشده است.\n"
+                    "برای Media Group ابتدا /addsource را برای کانال واسطه (staging) تنظیم کن."
                 )
                 return
             if not dest:
@@ -7123,8 +7198,8 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 return
             if int(source1["chat_id"]) == int(dest["chat_id"]):
                 await query.message.reply_text(
-                    "برای Media Group باید Source 1 و کانال مقصد متفاوت باشند.\n"
-                    "اسلات ۱ را به‌عنوان واسطه و اسلات ۲ را به‌عنوان مقصد تنظیم کن."
+                    "برای Media Group باید کانال Source و کانال مقصد متفاوت باشند.\n"
+                    "با /addsource یک کانال واسطه جدا و با /setchannel1 یا /setchannel2 مقصد را تنظیم کن."
                 )
                 return
             tracks = context.user_data.get("af_album_tracks") or []
@@ -7184,7 +7259,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 album_media_group.ST_COMPLETED,
             ):
                 await query.message.reply_text(
-                    "پاک‌سازی Source 1 فقط پس از ارسال موفق تمام گروه‌ها مجاز است."
+                    "پاک‌سازی Source Channel فقط پس از ارسال موفق تمام گروه‌ها مجاز است."
                 )
                 return
             ok, detail = await cleanup_source1_for_op(context.bot, store, op_id)
@@ -7995,7 +8070,7 @@ def _af_channels(context: ContextTypes.DEFAULT_TYPE, user_id: Optional[int]) -> 
 
 
 def get_af_channel(context: ContextTypes.DEFAULT_TYPE, slot: str, user_id: Optional[int] = None):
-    """Return this Telegram user's configured channel for slot 1 or 2."""
+    """Return this Telegram user's configured channel for slot 1, 2, or source."""
     ch = _af_channels(context, user_id).get(str(slot))
     return ch if ch and ch.get("chat_id") else None
 
@@ -8014,9 +8089,11 @@ def set_af_channel(context: ContextTypes.DEFAULT_TYPE, slot: str, chat_id, title
 
 def af_channel_label(context: ContextTypes.DEFAULT_TYPE, slot: str, user_id: Optional[int] = None) -> str:
     ch = get_af_channel(context, slot, user_id)
+    defaults = {"1": "Main Channel", "2": "Full Archive", "source": "Source Channel"}
+    default = defaults.get(str(slot), f"Channel {slot}")
     if not ch:
-        return "Main Channel" if str(slot) == "1" else "Full Archive"
-    return ch.get("title") or ("Main Channel" if str(slot) == "1" else "Full Archive")
+        return default
+    return ch.get("title") or default
 
 
 # request_id mapping for repo channel picker (avoids clash with AF 1/2)
@@ -8032,9 +8109,11 @@ def channel_picker_keyboard(slot: str) -> ReplyKeyboardMarkup:
     constructor error previously prevented /setchannel1 and /setchannel2
     from sending any reply at all. The picker only needs the channel filter.
     """
-    # AF slots are "1"/"2"; repo slots use fixed request_ids 10/11/12
+    # AF slots are "1"/"2"; source uses 3; repo slots use fixed request_ids 10/11/12
     if slot in REPO_SLOT_REQUEST_IDS:
         req_id = REPO_SLOT_REQUEST_IDS[slot]
+    elif slot == "source":
+        req_id = 3
     else:
         req_id = int(slot)
     request = KeyboardButtonRequestChat(
@@ -8154,7 +8233,8 @@ async def receive_chat_shared(update: Update, context: ContextTypes.DEFAULT_TYPE
         return
     try:
         slot = waiting.rsplit(":", 1)[1]
-        if str(shared.request_id) != str(int(slot)):
+        expected_req = 3 if slot == "source" else int(slot)
+        if str(shared.request_id) != str(expected_req):
             await message.reply_text("درخواست انتخاب کانال با مرحله فعلی هماهنگ نیست. دوباره دستور تنظیم کانال را اجرا کن.")
             return
         chat = await context.bot.get_chat(shared.chat_id)
@@ -8171,7 +8251,14 @@ async def receive_chat_shared(update: Update, context: ContextTypes.DEFAULT_TYPE
         set_af_channel(context, slot, chat.id, title, user.id)
         context.user_data["waiting"] = None
         log_admin_activity(f"SET_CHANNEL slot={slot} chat_id={chat.id} actor={user.id} via=chat_picker")
-        slot_name = "Main Channel" if slot == "1" else "Full Archive"
+        if slot == "1":
+            slot_name = "Main Channel"
+        elif slot == "2":
+            slot_name = "Full Archive"
+        elif slot == "source":
+            slot_name = "Source Channel"
+        else:
+            slot_name = f"Channel {slot}"
         await message.reply_text(
             f"✅ کانال {slot_name} تنظیم شد.\n• عنوان: {title}\n• شناسه: `{chat.id}`\n\nاین تنظیم فقط برای حساب خودت ذخیره شد و پس از ری‌استارت باقی می‌ماند.",
             parse_mode=ParseMode.MARKDOWN,
@@ -8210,7 +8297,7 @@ def _is_audio_media_error(exc: BaseException) -> bool:
 
 
 async def stage_one_track_to_source1(bot, source1_chat_id: int, track: dict) -> tuple:
-    """Send one processed track to Source 1. Returns (status, info_dict_or_error)."""
+    """Send one processed track to Source Channel. Returns (status, info_dict_or_error)."""
     output_path = track.get("output_path")
     if not output_path or not os.path.isfile(output_path):
         return "failed", "فایل خروجی در دسترس نیست."
@@ -8241,7 +8328,7 @@ async def stage_one_track_to_source1(bot, source1_chat_id: int, track: dict) -> 
         file_id = getattr(audio, "file_id", None) if audio else None
         file_unique_id = getattr(audio, "file_unique_id", "") if audio else ""
         if not file_id:
-            return "failed", "file_id پس از ارسال به Source 1 دریافت نشد."
+            return "failed", "file_id پس از ارسال به Source Channel دریافت نشد."
         return "sent", {
             "message_id": msg.message_id,
             "file_id": file_id,
@@ -8284,7 +8371,7 @@ async def send_mg_group_to_dest(bot, dest_chat_id: int, staged_tracks: list) -> 
 
 
 async def cleanup_source1_for_op(bot, store, op_id: str) -> tuple:
-    """Delete only this operation's staged messages from Source 1."""
+    """Delete only this operation's staged messages from Source Channel."""
     op = store.get_operation(op_id)
     if not op:
         return False, "عملیات پیدا نشد."
@@ -8305,7 +8392,7 @@ async def cleanup_source1_for_op(bot, store, op_id: str) -> tuple:
         await asyncio.sleep(0.05)
     if failed == 0:
         store.set_operation_status(op_id, album_media_group.ST_COMPLETED)
-        return True, f"✅ پاک‌سازی Source 1 انجام شد ({deleted} پیام)."
+        return True, f"✅ پاک‌سازی Source Channel انجام شد ({deleted} پیام)."
     store.set_operation_status(op_id, album_media_group.ST_CLEANUP_PENDING)
     return False, f"⚠️ پاک‌سازی ناقص: حذف‌شده {deleted}، ناموفق {failed}. می‌توانی دوباره تلاش کنی."
 
@@ -8365,19 +8452,19 @@ async def run_album_media_group_pipeline(
         elif status == "unknown":
             store.mark_track_failed(op_id, int(t["index"]))
             return (
-                f"❌ انتقال به Source 1 در ترک {t.get('index')} نامشخص ماند (شبکه).\n"
+                f"❌ انتقال به Source Channel در ترک {t.get('index')} نامشخص ماند (شبکه).\n"
                 f"عملیات {op_id[:8]}… متوقف شد؛ پیام‌های staged باقی ماندند."
             )
         else:
             store.mark_track_failed(op_id, int(t["index"]))
             return (
-                f"❌ انتقال ترک {t.get('index')} به Source 1 ناموفق بود: {info}\n"
+                f"❌ انتقال ترک {t.get('index')} به Source Channel ناموفق بود: {info}\n"
                 f"ارسال گروهی شروع نشد."
             )
         await asyncio.sleep(0.35)
 
     if not store.all_tracks_staged(op_id):
-        return "❌ همه ترک‌ها در Source 1 تأیید نشدند؛ Media Group شروع نشد."
+        return "❌ همه ترک‌ها در Source Channel تأیید نشدند؛ Media Group شروع نشد."
 
     store.set_operation_status(op_id, album_media_group.ST_STAGED)
     groups = store.ensure_groups(op_id)
@@ -8424,7 +8511,7 @@ async def run_album_media_group_pipeline(
             failed_g += 1
             return (
                 f"❌ گروه {int(g['group_index'])+1} ناموفق: {detail}\n"
-                f"پیام‌های Source 1 حفظ شدند. op={op_id[:8]}…"
+                f"پیام‌های Source Channel حفظ شدند. op={op_id[:8]}…"
             )
         await asyncio.sleep(0.5)
 
@@ -8632,11 +8719,11 @@ def af_album_keyboard(tracks: List[dict], slot: str = "1") -> InlineKeyboardMark
     rows.append([InlineKeyboardButton("🚀 ارسال انتخاب‌شده‌ها", callback_data=f"autofw:album_send:{slot}")])
     rows.append([InlineKeyboardButton("🔄 تلاش مجدد ناموفق‌ها", callback_data=f"autofw:album_retry:{slot}")])
     rows.append([InlineKeyboardButton(
-        "📦 ارسال Media Group (Source 1)",
+        "📦 ارسال Media Group (Source Channel)",
         callback_data=f"autofw:album_mg_send:{slot}",
     )])
     rows.append([InlineKeyboardButton(
-        "🧹 پاک‌سازی Source 1 (عملیات جاری)",
+        "🧹 پاک‌سازی Source Channel (عملیات جاری)",
         callback_data="autofw:album_mg_cleanup",
     )])
     rows.append([
@@ -8806,7 +8893,9 @@ def main():
             BotCommand("unreleasedcover", "🖼️ مدیریت کاور Unreleased Track"),
             BotCommand("setchannel1", "📢 تنظیم کانال اصلی AF"),
             BotCommand("setchannel2", "📢 تنظیم کانال Full Archive AF"),
-            BotCommand("channelstatus", "ℹ️ وضعیت کانال‌های Auto Forward"),
+            BotCommand("addsource", "📥 افزودن کانال منبع"),
+            BotCommand("sources", "📋 وضعیت منابع"),
+            BotCommand("channelstatus", "ℹ️ وضعیت کانال‌ها"),
             BotCommand("cancel", "❌ لغو عملیات فعلی"),
         ])
 
@@ -8847,6 +8936,8 @@ def main():
     app.add_handler(CommandHandler("setchannel", setchannel_command))
     app.add_handler(CommandHandler("setchannel1", setchannel1_command))
     app.add_handler(CommandHandler("setchannel2", setchannel2_command))
+    app.add_handler(CommandHandler("addsource", addsource_command))
+    app.add_handler(CommandHandler("sources", sources_command))
     app.add_handler(CommandHandler("channelstatus", channelstatus_command))
 
     app.add_handler(CallbackQueryHandler(admin_callback_handler, pattern=r"^admin:"))

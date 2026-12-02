@@ -1,13 +1,13 @@
-"""Advanced Album Media Group Auto Forward via Source 1 staging.
+"""Advanced Album Media Group Auto Forward via Source Channel staging.
 
 Independent path for Album Mode only. Does not replace single-track AF.
 
 Flow:
-  1) Stage each track one-by-one to Source 1 (AF channel slot 1)
+  1) Stage each track one-by-one to the configured Source Channel
   2) Persist message ids + operation state
   3) Build 4–10 sized groups (last group never < 4 when n >= 4)
   4) send_media_group to destination using file_ids (no host re-download)
-  5) After all groups Sent, delete only this operation's messages from Source 1
+  5) After all groups Sent, delete only this operation's messages from the Source Channel
 """
 from __future__ import annotations
 
