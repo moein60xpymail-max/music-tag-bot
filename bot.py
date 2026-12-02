@@ -20,6 +20,8 @@ import self_scan
 import channel_repo
 import internet_lookup
 import archive_roulette
+import stats_store
+import backup_store
 from io import BytesIO
 
 from PIL import Image
@@ -238,22 +240,55 @@ ADMIN_IDS = _parse_admin_ids(os.getenv("ADMIN_IDS", ""))
 MAX_SIZE = 20 * 1024 * 1024
 DATA_DIR = Path(os.getenv("DATA_DIR", "data"))
 DEFAULTS_FILE = DATA_DIR / "user_defaults.json"
-VERSION = "v8.3.4"
+VERSION = "v8.3.5"
 VERSION_CHANGES = [
-    "بازطراحی کیبورد ویرایش فیلد: Copy|Delete / Add|Replace / Cancel برای فیلد دارای مقدار",
-    "نمایش فقط Replace و Cancel وقتی فیلد خالی است",
-    "ساده‌سازی پیام نمایش فیلد به شکل ایموجی + نام انگلیسی + مقدار یا ❌",
-    "ساختار اختصاصی Filename فقط با Copy، Delete و Cancel",
-    "هشدار پاپ‌آپ (show_alert) هنگام نبود Default Tag برای Add/Replace",
-    "پاک‌سازی منظم پیام‌های منوی قبلی هنگام جابه‌جایی و پس از عملیات",
-    "اعمال یکسان منطق جدید در Single، Archive و Album Mode",
+    "افزودن Convert Artist به منوی Album Tools با تبدیل واقعی نام هنرمند و حفظ سایر تگ‌ها و کاور",
+    "منوی Statistics در /admin با آمار روزانه، هفتگی و ماهانه پایدار",
+    "Backup و Restore کامل در /admin به همراه Export/Import آمار",
+    "مدیریت پیام و تب برای قابلیت‌های جدید با Back و پاک‌سازی صحیح",
+    "حفظ سازگاری کامل با جریان‌های Single، Archive و Album نسخه قبل",
 ]
 UNRELEASED_COVER_FILE = DATA_DIR / "unreleased_track_cover.jpg"
 ADMIN_REGISTRY_FILE = DATA_DIR / "admin_registry.json"
 ADMIN_ACTIVITY_FILE = DATA_DIR / "admin_activity.log"
 ADMIN_ERROR_FILE = DATA_DIR / "recent_errors.log"
 AF_CHANNELS_FILE = DATA_DIR / "auto_forward_channels.json"
+HIDDEN_M9_FILE = DATA_DIR / "hidden_m9.json"
+STATS_FILE_HINT = DATA_DIR / "statistics.json"
 BOT_STARTED_AT = time.time()
+DEFAULT_M9_TEXT = "—"
+
+_stats_store = None
+
+def get_stats_store() -> stats_store.StatsStore:
+    global _stats_store
+    if _stats_store is None:
+        _stats_store = stats_store.StatsStore(DATA_DIR)
+    return _stats_store
+
+def record_stat(**kwargs):
+    try:
+        get_stats_store().record(**kwargs)
+    except Exception as exc:
+        print("stats record error:", repr(exc))
+
+def load_hidden_m9() -> str:
+    try:
+        data = json.loads(HIDDEN_M9_FILE.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            text = data.get("text")
+            if isinstance(text, str) and text.strip():
+                return text
+    except (OSError, ValueError, TypeError, json.JSONDecodeError):
+        pass
+    return DEFAULT_M9_TEXT
+
+def save_hidden_m9(text: str) -> None:
+    ensure_data_dir()
+    payload = {"text": str(text or ""), "updated": time.time()}
+    tmp = HIDDEN_M9_FILE.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, HIDDEN_M9_FILE)
 
 FIELDS = {
     "filename": "File Name",
@@ -1624,7 +1659,16 @@ def admin_panel_keyboard():
         [InlineKeyboardButton("💾 فضای ذخیره‌سازی", callback_data="admin:storage"),
          InlineKeyboardButton("⚠️ خطاهای اخیر", callback_data="admin:errors")],
         [InlineKeyboardButton("🧾 فعالیت‌های مدیریتی", callback_data="admin:activity")],
+        [InlineKeyboardButton("📊 Statistics", callback_data="admin:stats")],
+        [InlineKeyboardButton("📦 Backup & Restore", callback_data="admin:backup")],
+        [InlineKeyboardButton("🔒 تغییر متن مخفی", callback_data="admin:m9")],
     ])
+
+
+async def m9_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Hidden shared text for all users. Content is managed only via /admin."""
+    text_val = load_hidden_m9()
+    await update.effective_message.reply_text(text_val)
 
 
 async def admin_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1691,7 +1735,116 @@ async def admin_callback_handler(update: Update, context: ContextTypes.DEFAULT_T
         recent = ADMIN_ACTIVITY_FILE.read_text(encoding="utf-8").splitlines()[-15:] if ADMIN_ACTIVITY_FILE.exists() else []
         await query.message.reply_text("🧾 آخرین فعالیت‌های مدیریتی:\n\n" + ("\n".join(recent) if recent else "هنوز فعالیتی ثبت نشده است."))
     elif data == "admin:back":
-        await query.message.reply_text("🛡 پنل مدیریت مالک", reply_markup=admin_panel_keyboard())
+        await safe_delete_message(query.message)
+        await query.message.chat.send_message("🛡 پنل مدیریت مالک", reply_markup=admin_panel_keyboard())
+    elif data == "admin:stats" or data.startswith("admin:stats:"):
+        await safe_delete_message(query.message)
+        snap = get_stats_store().snapshot()
+        if data == "admin:stats":
+            text_msg = "📊 **Statistics**\n\nبازه موردنظر را انتخاب کن:"
+            await query.message.chat.send_message(text_msg, reply_markup=admin_stats_keyboard(), parse_mode=ParseMode.MARKDOWN)
+            return
+        key = data.rsplit(":", 1)[-1]
+        mapping = {
+            "today": ("امروز", snap["today"]),
+            "week": ("این هفته", snap["week"]),
+            "month": ("این ماه", snap["month"]),
+            "totals": ("مجموع کل", snap["totals"]),
+        }
+        title, counters = mapping.get(key, ("آمار", snap["totals"]))
+        body = stats_store.format_stats_block(title, counters)
+        body += f"\n\nتعداد روزهای ثبت‌شده: {snap.get('days_count', 0)}"
+        await query.message.chat.send_message(body, reply_markup=admin_stats_keyboard(), parse_mode=ParseMode.MARKDOWN)
+    elif data == "admin:backup":
+        await safe_delete_message(query.message)
+        await query.message.chat.send_message(
+            "📦 **Backup & Restore**\n\nاز این بخش می‌توانی پشتیبان کامل بگیری یا بازیابی کنی.",
+            reply_markup=admin_backup_keyboard(),
+            parse_mode=ParseMode.MARKDOWN,
+        )
+    elif data == "admin:backup:full":
+        await safe_delete_message(query.message)
+        ensure_data_dir()
+        try:
+            raw = backup_store.make_backup_bytes(DATA_DIR, extra_meta={"version": VERSION, "kind": "manual"})
+            bio = BytesIO(raw)
+            bio.name = backup_store.backup_filename("manual")
+            await query.message.chat.send_document(
+                document=bio,
+                filename=bio.name,
+                caption=f"📦 بکاپ کامل Music Tag Bot {VERSION}\nفایل‌ها: مطابق manifest داخل ZIP",
+            )
+            record_stat(ops_success=1, files_sent=1)
+            log_admin_activity("BACKUP_FULL")
+        except Exception as exc:
+            record_stat(ops_failed=1)
+            await query.message.chat.send_message(f"❌ ساخت بکاپ ناموفق بود: {exc}")
+        await query.message.chat.send_message("📦 Backup & Restore", reply_markup=admin_backup_keyboard())
+    elif data == "admin:backup:restore":
+        await safe_delete_message(query.message)
+        context.user_data["waiting"] = "admin_full_restore_file"
+        await query.message.chat.send_message(
+            "📥 فایل ZIP بکاپ کامل را بفرست.\nپس از اعتبارسنجی، تأیید جداگانه گرفته می‌شود.",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 بازگشت", callback_data="admin:backup")]]),
+        )
+    elif data == "admin:backup:restore_confirm":
+        await safe_delete_message(query.message)
+        pending = context.user_data.pop("admin_restore_pending", None)
+        context.user_data.pop("waiting", None)
+        if not pending or not pending.get("raw"):
+            await query.message.chat.send_message("درخواست بازیابی منقضی شده است.", reply_markup=admin_backup_keyboard())
+            return
+        try:
+            try:
+                rb = backup_store.make_backup_bytes(DATA_DIR, extra_meta={"version": VERSION, "kind": "pre_restore"})
+                rbio = BytesIO(rb)
+                rbio.name = backup_store.backup_filename("pre_restore")
+                await query.message.chat.send_document(document=rbio, filename=rbio.name, caption="🛟 بکاپ rollback قبل از Restore")
+            except Exception as rb_exc:
+                print("pre-restore backup failed:", repr(rb_exc))
+            result = backup_store.restore_backup_bytes(pending["raw"], DATA_DIR)
+            record_stat(ops_success=1)
+            log_admin_activity(f"RESTORE_FULL files={result.get('count')}")
+            await query.message.chat.send_message(
+                f"✅ بازیابی کامل انجام شد.\nتعداد فایل‌ها: {result.get('count')}",
+                reply_markup=admin_backup_keyboard(),
+            )
+        except Exception as exc:
+            record_stat(ops_failed=1)
+            await query.message.chat.send_message(f"❌ بازیابی ناموفق: {exc}", reply_markup=admin_backup_keyboard())
+    elif data == "admin:backup:restore_cancel":
+        await safe_delete_message(query.message)
+        context.user_data.pop("admin_restore_pending", None)
+        context.user_data.pop("waiting", None)
+        await query.message.chat.send_message("بازیابی لغو شد.", reply_markup=admin_backup_keyboard())
+    elif data == "admin:backup:export_stats":
+        await safe_delete_message(query.message)
+        try:
+            payload = get_stats_store().export_dict()
+            raw = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
+            bio = BytesIO(raw)
+            bio.name = f"statistics_export_{int(time.time())}.json"
+            await query.message.chat.send_document(document=bio, filename=bio.name, caption="📊 Export Statistics")
+            record_stat(ops_success=1, files_sent=1)
+        except Exception as exc:
+            record_stat(ops_failed=1)
+            await query.message.chat.send_message(f"❌ Export آمار ناموفق: {exc}")
+        await query.message.chat.send_message("📦 Backup & Restore", reply_markup=admin_backup_keyboard())
+    elif data == "admin:backup:import_stats":
+        await safe_delete_message(query.message)
+        context.user_data["waiting"] = "admin_stats_import_file"
+        await query.message.chat.send_message(
+            "📥 فایل JSON آمار را بفرست (خروجی Export Statistics).",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 بازگشت", callback_data="admin:backup")]]),
+        )
+    elif data == "admin:m9":
+        await safe_delete_message(query.message)
+        current = load_hidden_m9()
+        context.user_data["waiting"] = "admin_m9_text"
+        await query.message.chat.send_message(
+            f"🔒 متن مخفی فعلی:\n\n{current}\n\nمتن جدید را بفرست یا لغو کن.",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 بازگشت", callback_data="admin:back")]]),
+        )
 
 
 # ==================== دستورات ====================
@@ -2867,6 +3020,72 @@ async def receive_audio(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # Prefer Telegram Audio (Music), then Document. Never crash on missing media.
     document, media_source, resolved_name = resolve_incoming_audio(message)
 
+    # Full bot backup restore intake (owner only)
+    if context.user_data.get("waiting") == "admin_full_restore_file":
+        user = update.effective_user
+        if not is_owner(user.id if user else None):
+            context.user_data["waiting"] = None
+            await message.reply_text("🔒 فقط مالک ربات.")
+            return
+        if not message.document or not (message.document.file_name or "").lower().endswith(".zip"):
+            await message.reply_text("لطفاً فایل بکاپ را با پسوند .zip به‌صورت Document بفرست.")
+            return
+        if int(getattr(message.document, "file_size", 0) or 0) > 50 * 1024 * 1024:
+            await message.reply_text("حجم فایل بکاپ بیش از حد مجاز است.")
+            return
+        try:
+            tg_file = await context.bot.get_file(message.document.file_id)
+            raw = bytes(await download_as_bytearray_retry(tg_file))
+            ok, reason, manifest = backup_store.validate_backup_bytes(raw)
+            if not ok:
+                await message.reply_text(f"❌ بکاپ نامعتبر: {reason}\nاطلاعات فعلی تغییر نکرد.")
+                return
+            context.user_data["admin_restore_pending"] = {"raw": raw, "manifest": manifest}
+            context.user_data["waiting"] = None
+            await message.reply_text(
+                f"📥 بکاپ معتبر است.\nفایل‌ها: {manifest.get('file_count')}\nتاریخ: {manifest.get('created_iso')}\n\n"
+                "با تأیید، داده‌های فعلی با محتوای بکاپ جایگزین می‌شوند.",
+                reply_markup=InlineKeyboardMarkup([
+                    [InlineKeyboardButton("✅ تأیید و بازیابی", callback_data="admin:backup:restore_confirm")],
+                    [InlineKeyboardButton("❌ لغو", callback_data="admin:backup:restore_cancel")],
+                ]),
+            )
+            try:
+                await message.delete()
+            except TelegramError:
+                pass
+        except Exception as exc:
+            print("full restore intake error:", repr(exc))
+            await message.reply_text(f"❌ خواندن بکاپ ناموفق بود: {exc}")
+        return
+
+    if context.user_data.get("waiting") == "admin_stats_import_file":
+        user = update.effective_user
+        if not is_owner(user.id if user else None):
+            context.user_data["waiting"] = None
+            await message.reply_text("🔒 فقط مالک ربات.")
+            return
+        if not message.document or not (message.document.file_name or "").lower().endswith(".json"):
+            await message.reply_text("لطفاً فایل JSON آمار را به‌صورت Document بفرست.")
+            return
+        try:
+            tg_file = await context.bot.get_file(message.document.file_id)
+            raw = bytes(await download_as_bytearray_retry(tg_file))
+            payload = json.loads(raw.decode("utf-8-sig"))
+            get_stats_store().import_dict(payload, merge=False)
+            context.user_data["waiting"] = None
+            record_stat(ops_success=1)
+            log_admin_activity("STATS_IMPORT")
+            await message.reply_text("✅ آمار با موفقیت جایگزین شد.", reply_markup=admin_backup_keyboard())
+            try:
+                await message.delete()
+            except TelegramError:
+                pass
+        except Exception as exc:
+            record_stat(ops_failed=1)
+            await message.reply_text(f"❌ Import آمار ناموفق: {exc}")
+        return
+
     # Archive Roulette JSON restore intake (independent from MP3 editing).
     if context.user_data.get("waiting") == "archive_roulette_restore_file":
         if not message.document or not (message.document.file_name or "").lower().endswith(".json"):
@@ -3520,6 +3739,116 @@ async def receive_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not is_owner(update.effective_user.id if update.effective_user else None):
             await update.message.reply_text("🔒 فقط مالک اصلی اجازه افزودن ادمین را دارد.")
             return
+
+    if waiting == "admin_m9_text":
+        context.user_data["waiting"] = None
+        if not is_owner(update.effective_user.id if update.effective_user else None):
+            await update.message.reply_text("🔒 فقط مالک اصلی.")
+            return
+        save_hidden_m9(text)
+        log_admin_activity("M9_TEXT_UPDATED")
+        await update.message.reply_text("✅ متن مخفی ذخیره شد.", reply_markup=admin_panel_keyboard())
+        return
+
+    if waiting == "cvartist_find":
+        context.user_data["cvartist_pending"] = {"find": text}
+        context.user_data["waiting"] = "cvartist_replace"
+        await update.message.reply_text(
+            f"متن جایگزین برای «{text}» را بفرست:",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Convert Artist", callback_data="albumtools:convert_artist")]]),
+        )
+        return
+
+    if waiting == "cvartist_replace":
+        pending = context.user_data.pop("cvartist_pending", None) or {}
+        context.user_data["waiting"] = None
+        find_text = pending.get("find") or ""
+        replace_text = text
+        tracks = context.user_data.get("album_tracks", [])
+        changed = 0
+        skipped = 0
+        backups = []
+        try:
+            for t in tracks:
+                path = t.get("path")
+                if not path or not os.path.isfile(path):
+                    skipped += 1
+                    continue
+                tags = get_tags(path)
+                cover = get_cover(path)
+                artist = str(tags.get("artist") or "")
+                if find_text not in artist:
+                    skipped += 1
+                    continue
+                new_artist = artist.replace(find_text, replace_text)
+                backup_path = path + ".cvartist.bak"
+                shutil.copy2(path, backup_path)
+                backups.append((path, backup_path))
+                set_tag(path, "artist", new_artist)
+                if cover:
+                    try:
+                        set_cover(path, cover[0], cover[1] if len(cover) > 1 else "image/jpeg")
+                    except Exception:
+                        pass
+                changed += 1
+            for _, bp in backups:
+                if os.path.exists(bp):
+                    os.remove(bp)
+            record_stat(edit_ops=changed, tracks_processed=changed, ops_success=1 if changed else 0)
+            await update.message.reply_text(
+                f"✅ Find & Replace انجام شد.\nتغییر: {changed} | رد شده: {skipped}",
+                reply_markup=convert_artist_menu_keyboard(),
+            )
+        except Exception as exc:
+            for path, bp in reversed(backups):
+                if os.path.exists(bp):
+                    shutil.copy2(bp, path)
+                    os.remove(bp)
+            record_stat(ops_failed=1)
+            await update.message.reply_text(f"❌ خطا؛ برگشت داده شد.\n{exc}", reply_markup=convert_artist_menu_keyboard())
+        return
+
+    if waiting == "cvartist_set":
+        context.user_data["waiting"] = None
+        new_artist = text.strip()
+        tracks = context.user_data.get("album_tracks", [])
+        changed = 0
+        skipped = 0
+        backups = []
+        try:
+            for t in tracks:
+                path = t.get("path")
+                if not path or not os.path.isfile(path):
+                    skipped += 1
+                    continue
+                cover = get_cover(path)
+                backup_path = path + ".cvartist.bak"
+                shutil.copy2(path, backup_path)
+                backups.append((path, backup_path))
+                set_tag(path, "artist", new_artist)
+                if cover:
+                    try:
+                        set_cover(path, cover[0], cover[1] if len(cover) > 1 else "image/jpeg")
+                    except Exception:
+                        pass
+                changed += 1
+            for _, bp in backups:
+                if os.path.exists(bp):
+                    os.remove(bp)
+            record_stat(edit_ops=changed, tracks_processed=changed, ops_success=1 if changed else 0)
+            await update.message.reply_text(
+                f"✅ Artist برای {changed} ترک تنظیم شد.\nرد شده: {skipped}",
+                reply_markup=convert_artist_menu_keyboard(),
+            )
+        except Exception as exc:
+            for path, bp in reversed(backups):
+                if os.path.exists(bp):
+                    shutil.copy2(bp, path)
+                    os.remove(bp)
+            record_stat(ops_failed=1)
+            await update.message.reply_text(f"❌ خطا؛ برگشت داده شد.\n{exc}", reply_markup=convert_artist_menu_keyboard())
+        return
+
         uid, error = add_admin_by_username(text)
         if error:
             await update.message.reply_text("❌ " + error)
@@ -6092,6 +6421,120 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await send_temporary_chat_prompt(query.message.chat, context, "شماره ترک مبدأ را بفرست:", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 ابزارهای آلبوم", callback_data="album:tools")]]))
         return
 
+    if data == "albumtools:convert_artist":
+        await safe_delete_message(query.message)
+        tracks = context.user_data.get("album_tracks", [])
+        if not tracks:
+            await query.message.chat.send_message("آلبوم فعالی برای Convert Artist وجود ندارد.", reply_markup=album_tools_keyboard())
+            return
+        context.user_data.pop("cvartist_pending", None)
+        sent = await query.message.chat.send_message(
+            "🔄 **Convert Artist**\n\nنوع تبدیل را انتخاب کن. سایر تگ‌ها و کاور حفظ می‌شوند.",
+            reply_markup=convert_artist_menu_keyboard(),
+            parse_mode=ParseMode.MARKDOWN,
+        )
+        nav_push(context, "convert_artist", sent.message_id, parent="album_tools")
+        return
+
+    if data.startswith("cvartist:"):
+        action = data.split(":", 1)[1]
+        await safe_delete_message(query.message)
+        tracks = context.user_data.get("album_tracks", [])
+        if not tracks:
+            await query.message.chat.send_message("آلبوم فعالی وجود ندارد.", reply_markup=album_tools_keyboard())
+            return
+        if action == "find_replace":
+            context.user_data["waiting"] = "cvartist_find"
+            context.user_data.pop("cvartist_pending", None)
+            await query.message.chat.send_message(
+                "متن دقیق برای جستجو در فیلد Artist را بفرست:",
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Convert Artist", callback_data="albumtools:convert_artist")]]),
+            )
+            return
+        if action == "set_artist":
+            context.user_data["waiting"] = "cvartist_set"
+            await query.message.chat.send_message(
+                "نام جدید Artist را بفرست (اعمال روی همه ترک‌های آلبوم):",
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Convert Artist", callback_data="albumtools:convert_artist")]]),
+            )
+            return
+        # immediate actions
+        changed = 0
+        skipped = 0
+        backups = []
+        try:
+            for t in tracks:
+                path = t.get("path")
+                if not path or not os.path.isfile(path):
+                    skipped += 1
+                    continue
+                tags = get_tags(path)
+                cover = get_cover(path)
+                artist = (tags.get("artist") or "").strip()
+                albumartist = (tags.get("albumartist") or "").strip()
+                new_artist = artist
+                new_albumartist = albumartist
+                if action == "from_albumartist":
+                    if not albumartist:
+                        skipped += 1
+                        continue
+                    new_artist = albumartist
+                elif action == "to_albumartist":
+                    if not artist:
+                        skipped += 1
+                        continue
+                    new_albumartist = artist
+                elif action == "reformat_main":
+                    main_artists = context.user_data.get("main_artists") or []
+                    title = (tags.get("title") or "").strip() or "Unknown"
+                    # rebuild artist display using same ordering rules as filename helper
+                    parts = split_artists(artist) if artist else []
+                    if main_artists:
+                        main_norm = {normalize_name(a) for a in main_artists}
+                        ordered_mains = [a for a in main_artists if any(normalize_name(p) == normalize_name(a) for p in parts)] or list(main_artists)
+                        guests = [p for p in parts if normalize_name(p) not in main_norm]
+                        if ordered_mains and guests:
+                            new_artist = " , ".join(ordered_mains) + " Ft. " + " , ".join(guests)
+                        elif ordered_mains:
+                            new_artist = " , ".join(ordered_mains)
+                        else:
+                            new_artist = " , ".join(parts) if parts else artist
+                    else:
+                        skipped += 1
+                        continue
+                else:
+                    skipped += 1
+                    continue
+                backup_path = path + ".cvartist.bak"
+                shutil.copy2(path, backup_path)
+                backups.append((path, backup_path))
+                if new_artist != artist:
+                    set_tag(path, "artist", new_artist)
+                if new_albumartist != albumartist:
+                    set_tag(path, "albumartist", new_albumartist)
+                if cover:
+                    try:
+                        set_cover(path, cover[0], cover[1] if len(cover) > 1 else "image/jpeg")
+                    except Exception:
+                        pass
+                changed += 1
+            for _, bp in backups:
+                if os.path.exists(bp):
+                    os.remove(bp)
+            record_stat(edit_ops=changed, tracks_processed=changed, ops_success=1 if changed else 0)
+            await query.message.chat.send_message(
+                f"✅ Convert Artist انجام شد.\nتغییر یافته: {changed}\nرد شده: {skipped}",
+                reply_markup=convert_artist_menu_keyboard(),
+            )
+        except Exception as exc:
+            for path, bp in reversed(backups):
+                if os.path.exists(bp):
+                    shutil.copy2(bp, path)
+                    os.remove(bp)
+            record_stat(ops_failed=1)
+            await query.message.chat.send_message(f"❌ خطا؛ تغییرات برگشت داده شد.\n{exc}", reply_markup=convert_artist_menu_keyboard())
+        return
+
     if data == "albumtools:noop":
         return
 
@@ -7104,7 +7547,36 @@ def album_tools_keyboard():
         [InlineKeyboardButton("↕️ جابه‌جایی دستی ترک‌ها", callback_data="albumtools:reorder")],
         [InlineKeyboardButton("🔎 فیلتر و بررسی ترک‌ها", callback_data="albumtools:filters")],
         [InlineKeyboardButton("📋 کپی تگ از یک ترک", callback_data="albumtools:copy")],
+        [InlineKeyboardButton("🔄 Convert Artist", callback_data="albumtools:convert_artist")],
         [InlineKeyboardButton("🔙 بازگشت به آلبوم", callback_data="album:back")],
+    ])
+
+def convert_artist_menu_keyboard():
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("👤 Artist ← Album Artist", callback_data="cvartist:from_albumartist")],
+        [InlineKeyboardButton("👥 Album Artist ← Artist", callback_data="cvartist:to_albumartist")],
+        [InlineKeyboardButton("✨ Reformat with Main Artists", callback_data="cvartist:reformat_main")],
+        [InlineKeyboardButton("🔎 Find & Replace in Artist", callback_data="cvartist:find_replace")],
+        [InlineKeyboardButton("✏️ Set Artist (all album tracks)", callback_data="cvartist:set_artist")],
+        [InlineKeyboardButton("🔙 ابزارهای آلبوم", callback_data="album:tools")],
+    ])
+
+def admin_stats_keyboard():
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("📅 امروز", callback_data="admin:stats:today"),
+         InlineKeyboardButton("📆 این هفته", callback_data="admin:stats:week")],
+        [InlineKeyboardButton("🗓 این ماه", callback_data="admin:stats:month"),
+         InlineKeyboardButton("📈 مجموع کل", callback_data="admin:stats:totals")],
+        [InlineKeyboardButton("🔙 بازگشت", callback_data="admin:back")],
+    ])
+
+def admin_backup_keyboard():
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("📤 Backup کامل", callback_data="admin:backup:full")],
+        [InlineKeyboardButton("📥 Restore کامل", callback_data="admin:backup:restore")],
+        [InlineKeyboardButton("📊 Export Statistics", callback_data="admin:backup:export_stats")],
+        [InlineKeyboardButton("📥 Import Statistics", callback_data="admin:backup:import_stats")],
+        [InlineKeyboardButton("🔙 بازگشت", callback_data="admin:back")],
     ])
 
 
@@ -8033,6 +8505,8 @@ def main():
     app.add_handler(CommandHandler("album", album_command))
     app.add_handler(CommandHandler("version", version_command))
     app.add_handler(CommandHandler("admin", admin_command))
+    app.add_handler(CommandHandler("M9", m9_command))
+    app.add_handler(CommandHandler("m9", m9_command))
     app.add_handler(CommandHandler("unreleasedcover", unreleased_cover_command))
     app.add_handler(CommandHandler("setchannel", setchannel_command))
     app.add_handler(CommandHandler("setchannel1", setchannel1_command))
