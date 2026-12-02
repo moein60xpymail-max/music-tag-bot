@@ -1,7 +1,7 @@
-"""Shared configuration for Music Tag Bot v8.3.5."""
+"""Shared configuration for Music Tag Bot v8.3.6."""
 import os
 from pathlib import Path
-VERSION = "8.3.5"
+VERSION = "8.3.6"
 BOT_TOKEN = os.getenv("BOT_TOKEN", "")
 OWNER_ID = int(os.getenv("OWNER_ID", "0") or 0)
 DATA_DIR = Path(os.getenv("DATA_DIR", "data"))

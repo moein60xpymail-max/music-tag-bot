@@ -22,6 +22,7 @@ import internet_lookup
 import archive_roulette
 import stats_store
 import backup_store
+import album_media_group
 from io import BytesIO
 
 from PIL import Image
@@ -36,6 +37,7 @@ from telegram import (
     ReplyKeyboardRemove,
     BotCommand,
     CopyTextButton,
+    InputMediaAudio,
 )
 from telegram.ext import (
     Application,
@@ -240,13 +242,13 @@ ADMIN_IDS = _parse_admin_ids(os.getenv("ADMIN_IDS", ""))
 MAX_SIZE = 20 * 1024 * 1024
 DATA_DIR = Path(os.getenv("DATA_DIR", "data"))
 DEFAULTS_FILE = DATA_DIR / "user_defaults.json"
-VERSION = "v8.3.5"
+VERSION = "v8.3.6"
 VERSION_CHANGES = [
-    "افزودن Convert Artist به منوی Album Tools با تبدیل واقعی نام هنرمند و حفظ سایر تگ‌ها و کاور",
-    "منوی Statistics در /admin با آمار روزانه، هفتگی و ماهانه پایدار",
-    "Backup و Restore کامل در /admin به همراه Export/Import آمار",
-    "مدیریت پیام و تب برای قابلیت‌های جدید با Back و پاک‌سازی صحیح",
-    "حفظ سازگاری کامل با جریان‌های Single، Archive و Album نسخه قبل",
+    "ارسال Media Group آلبوم از طریق Source 1 بدون دانلود مجدد فایل",
+    "گروه‌بندی ۴ تا ۱۰ ترک با حفظ ترتیب و بدون گروه کمتر از ۴",
+    "ذخیره پایدار وضعیت عملیات و امکان ادامه پس از Restart",
+    "پاک‌سازی پیام‌های Source 1 فقط پس از ارسال موفق تمام گروه‌ها",
+    "حفظ کامل ارسال تکی Album / Single / Archive بدون تغییر",
 ]
 UNRELEASED_COVER_FILE = DATA_DIR / "unreleased_track_cover.jpg"
 ADMIN_REGISTRY_FILE = DATA_DIR / "admin_registry.json"
@@ -256,6 +258,14 @@ AF_CHANNELS_FILE = DATA_DIR / "auto_forward_channels.json"
 HIDDEN_M9_FILE = DATA_DIR / "hidden_m9.json"
 STATS_FILE_HINT = DATA_DIR / "statistics.json"
 BOT_STARTED_AT = time.time()
+
+_mg_store = None
+
+def get_mg_store() -> album_media_group.AlbumMediaGroupStore:
+    global _mg_store
+    if _mg_store is None:
+        _mg_store = album_media_group.AlbumMediaGroupStore(DATA_DIR)
+    return _mg_store
 DEFAULT_M9_TEXT = "—"
 
 _stats_store = None
@@ -3755,7 +3765,7 @@ async def receive_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context.user_data["waiting"] = "cvartist_replace"
         await update.message.reply_text(
             f"متن جایگزین برای «{text}» را بفرست:",
-            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Convert Artist", callback_data="albumtools:convert_artist")]]),
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 تبدیل هنرمند", callback_data="albumtools:convert_artist")]]),
         )
         return
 
@@ -6429,7 +6439,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         context.user_data.pop("cvartist_pending", None)
         sent = await query.message.chat.send_message(
-            "🔄 **Convert Artist**\n\nنوع تبدیل را انتخاب کن. سایر تگ‌ها و کاور حفظ می‌شوند.",
+            "🔄 **تبدیل هنرمند**\n\nنوع تبدیل را انتخاب کن. سایر تگ‌ها و کاور حفظ می‌شوند.",
             reply_markup=convert_artist_menu_keyboard(),
             parse_mode=ParseMode.MARKDOWN,
         )
@@ -6448,14 +6458,14 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             context.user_data.pop("cvartist_pending", None)
             await query.message.chat.send_message(
                 "متن دقیق برای جستجو در فیلد Artist را بفرست:",
-                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Convert Artist", callback_data="albumtools:convert_artist")]]),
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 تبدیل هنرمند", callback_data="albumtools:convert_artist")]]),
             )
             return
         if action == "set_artist":
             context.user_data["waiting"] = "cvartist_set"
             await query.message.chat.send_message(
                 "نام جدید Artist را بفرست (اعمال روی همه ترک‌های آلبوم):",
-                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Convert Artist", callback_data="albumtools:convert_artist")]]),
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 تبدیل هنرمند", callback_data="albumtools:convert_artist")]]),
             )
             return
         # immediate actions
@@ -7095,6 +7105,92 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             )
             return
 
+        # ---- Album Media Group via Source 1 (independent path) ----
+        if data.startswith("autofw:album_mg_send:"):
+            slot = data.rsplit(":", 1)[-1]
+            dest = get_af_channel(context, slot, uid)
+            source1 = get_af_channel(context, "1", uid)
+            if not source1:
+                await query.message.reply_text(
+                    "کانال Source 1 (اسلات ۱) تنظیم نشده است.\n"
+                    "برای Media Group ابتدا /setchannel1 را برای کانال واسطه تنظیم کن."
+                )
+                return
+            if not dest:
+                await query.message.reply_text(
+                    f"کانال مقصد {slot} تنظیم نشده است.\nمالک ربات باید با /setchannel{slot} آن را تنظیم کند."
+                )
+                return
+            if int(source1["chat_id"]) == int(dest["chat_id"]):
+                await query.message.reply_text(
+                    "برای Media Group باید Source 1 و کانال مقصد متفاوت باشند.\n"
+                    "اسلات ۱ را به‌عنوان واسطه و اسلات ۲ را به‌عنوان مقصد تنظیم کن."
+                )
+                return
+            tracks = context.user_data.get("af_album_tracks") or []
+            if context.user_data.get("af_album_busy"):
+                await query.message.reply_text("در حال ارسال است؛ لطفاً صبر کن.")
+                return
+            targets = [
+                t for t in tracks
+                if (t.get("selected_slots") or {}).get(str(slot))
+                and _status_for_slot(t, slot) in ("pending", "failed")
+            ]
+            if not targets:
+                # if nothing selected, use all pending/failed
+                targets = [t for t in tracks if _status_for_slot(t, slot) in ("pending", "failed")]
+            targets = sorted(targets, key=lambda t: (t.get("index") is None, t.get("index", 0)))
+            if len(targets) < 4:
+                await query.message.reply_text(
+                    f"برای Media Group حداقل ۴ ترک لازم است (الان {len(targets)}).\n"
+                    "از «ارسال انتخاب‌شده‌ها» برای ارسال تکی استفاده کن."
+                )
+                return
+            context.user_data["af_album_busy"] = True
+            try:
+                summary = await run_album_media_group_pipeline(
+                    context,
+                    owner_id=uid,
+                    source1_chat_id=int(source1["chat_id"]),
+                    dest_chat_id=int(dest["chat_id"]),
+                    targets=targets,
+                    dest_slot=str(slot),
+                    progress_message=query.message,
+                )
+                await query.message.reply_text(summary)
+            except Exception as exc:
+                print("album MG pipeline error:", repr(exc))
+                await query.message.reply_text(f"❌ خطای Media Group: {exc}")
+            finally:
+                context.user_data["af_album_busy"] = False
+            try:
+                await query.message.edit_reply_markup(reply_markup=af_album_keyboard(tracks, slot))
+            except TelegramError:
+                pass
+            return
+
+        if data == "autofw:album_mg_cleanup":
+            op_id = context.user_data.get("af_mg_last_op_id")
+            if not op_id:
+                await query.message.reply_text("عملیات Media Group فعالی برای پاک‌سازی پیدا نشد.")
+                return
+            store = get_mg_store()
+            op = store.get_operation(op_id)
+            if not op:
+                await query.message.reply_text("شناسه عملیات نامعتبر است.")
+                return
+            if not store.groups_all_sent(op_id) and op.get("status") not in (
+                album_media_group.ST_CLEANUP_PENDING,
+                album_media_group.ST_COMPLETED,
+            ):
+                await query.message.reply_text(
+                    "پاک‌سازی Source 1 فقط پس از ارسال موفق تمام گروه‌ها مجاز است."
+                )
+                return
+            ok, detail = await cleanup_source1_for_op(context.bot, store, op_id)
+            await query.message.reply_text(detail)
+            return
+
         if data.startswith("autofw:album_send:") or data.startswith("autofw:album_retry:"):
             slot = data.split(":")[2]
             ch = get_af_channel(context, slot, uid)
@@ -7547,17 +7643,17 @@ def album_tools_keyboard():
         [InlineKeyboardButton("↕️ جابه‌جایی دستی ترک‌ها", callback_data="albumtools:reorder")],
         [InlineKeyboardButton("🔎 فیلتر و بررسی ترک‌ها", callback_data="albumtools:filters")],
         [InlineKeyboardButton("📋 کپی تگ از یک ترک", callback_data="albumtools:copy")],
-        [InlineKeyboardButton("🔄 Convert Artist", callback_data="albumtools:convert_artist")],
+        [InlineKeyboardButton("🔄 تبدیل هنرمند", callback_data="albumtools:convert_artist")],
         [InlineKeyboardButton("🔙 بازگشت به آلبوم", callback_data="album:back")],
     ])
 
 def convert_artist_menu_keyboard():
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("👤 Artist ← Album Artist", callback_data="cvartist:from_albumartist")],
-        [InlineKeyboardButton("👥 Album Artist ← Artist", callback_data="cvartist:to_albumartist")],
-        [InlineKeyboardButton("✨ Reformat with Main Artists", callback_data="cvartist:reformat_main")],
-        [InlineKeyboardButton("🔎 Find & Replace in Artist", callback_data="cvartist:find_replace")],
-        [InlineKeyboardButton("✏️ Set Artist (all album tracks)", callback_data="cvartist:set_artist")],
+        [InlineKeyboardButton("👤 آرتیست ← آلبوم‌آرتیست", callback_data="cvartist:from_albumartist")],
+        [InlineKeyboardButton("👥 آلبوم‌آرتیست ← آرتیست", callback_data="cvartist:to_albumartist")],
+        [InlineKeyboardButton("✨ بازآرایی با آرتیست‌های اصلی", callback_data="cvartist:reformat_main")],
+        [InlineKeyboardButton("🔎 جستجو و جایگزینی در آرتیست", callback_data="cvartist:find_replace")],
+        [InlineKeyboardButton("✏️ تنظیم آرتیست (همه ترک‌ها)", callback_data="cvartist:set_artist")],
         [InlineKeyboardButton("🔙 ابزارهای آلبوم", callback_data="album:tools")],
     ])
 
@@ -8113,6 +8209,238 @@ def _is_audio_media_error(exc: BaseException) -> bool:
 
 
 
+async def stage_one_track_to_source1(bot, source1_chat_id: int, track: dict) -> tuple:
+    """Send one processed track to Source 1. Returns (status, info_dict_or_error)."""
+    output_path = track.get("output_path")
+    if not output_path or not os.path.isfile(output_path):
+        return "failed", "فایل خروجی در دسترس نیست."
+    filename = track.get("filename") or "track.mp3"
+    title = track.get("title")
+    performer = track.get("artist") or track.get("performer")
+    duration = track.get("duration")
+    cover = track.get("cover")
+    thumb = None
+    try:
+        if cover:
+            thumb = make_telegram_thumbnail(cover)
+    except Exception:
+        thumb = None
+    try:
+        with open(output_path, "rb") as f:
+            msg = await bot.send_audio(
+                chat_id=source1_chat_id,
+                audio=f,
+                filename=filename,
+                title=title or None,
+                performer=performer or None,
+                duration=duration,
+                thumbnail=thumb,
+                caption=None,
+            )
+        audio = getattr(msg, "audio", None) or getattr(msg, "document", None)
+        file_id = getattr(audio, "file_id", None) if audio else None
+        file_unique_id = getattr(audio, "file_unique_id", "") if audio else ""
+        if not file_id:
+            return "failed", "file_id پس از ارسال به Source 1 دریافت نشد."
+        return "sent", {
+            "message_id": msg.message_id,
+            "file_id": file_id,
+            "file_unique_id": file_unique_id or "",
+        }
+    except (TimedOut, NetworkError) as e:
+        print("MG stage network:", repr(e))
+        return "unknown", str(e)
+    except Exception as e:
+        print("MG stage error:", repr(e))
+        return "failed", str(e)
+
+
+async def send_mg_group_to_dest(bot, dest_chat_id: int, staged_tracks: list) -> tuple:
+    """Send a media group to destination using staged file_ids (no host re-download)."""
+    if not staged_tracks:
+        return "failed", "گروه خالی است."
+    if len(staged_tracks) > 10:
+        return "failed", "گروه بیشتر از ۱۰ ترک است."
+    media = []
+    for t in staged_tracks:
+        media.append(
+            InputMediaAudio(
+                media=t["file_id"],
+                filename=t.get("filename") or "track.mp3",
+                title=t.get("title") or None,
+                performer=t.get("performer") or t.get("artist") or None,
+                duration=t.get("duration"),
+            )
+        )
+    try:
+        await bot.send_media_group(chat_id=dest_chat_id, media=media)
+        return "sent", "ok"
+    except (TimedOut, NetworkError) as e:
+        print("MG send_media_group network:", repr(e))
+        return "unknown", str(e)
+    except Exception as e:
+        print("MG send_media_group error:", repr(e))
+        return "failed", str(e)
+
+
+async def cleanup_source1_for_op(bot, store, op_id: str) -> tuple:
+    """Delete only this operation's staged messages from Source 1."""
+    op = store.get_operation(op_id)
+    if not op:
+        return False, "عملیات پیدا نشد."
+    chat_id = int(op["source1_chat_id"])
+    ids = store.staged_message_ids(op_id)
+    if not ids:
+        store.set_operation_status(op_id, album_media_group.ST_COMPLETED)
+        return True, "پیامی برای حذف نبود؛ وضعیت Completed ثبت شد."
+    deleted = 0
+    failed = 0
+    for mid in ids:
+        try:
+            await bot.delete_message(chat_id=chat_id, message_id=int(mid))
+            deleted += 1
+        except TelegramError as e:
+            failed += 1
+            print(f"MG cleanup delete failed mid={mid}: {e!r}")
+        await asyncio.sleep(0.05)
+    if failed == 0:
+        store.set_operation_status(op_id, album_media_group.ST_COMPLETED)
+        return True, f"✅ پاک‌سازی Source 1 انجام شد ({deleted} پیام)."
+    store.set_operation_status(op_id, album_media_group.ST_CLEANUP_PENDING)
+    return False, f"⚠️ پاک‌سازی ناقص: حذف‌شده {deleted}، ناموفق {failed}. می‌توانی دوباره تلاش کنی."
+
+
+async def run_album_media_group_pipeline(
+    context,
+    *,
+    owner_id: int,
+    source1_chat_id: int,
+    dest_chat_id: int,
+    targets: list,
+    dest_slot: str,
+    progress_message=None,
+) -> str:
+    """Stage → group → send_media_group → cleanup. Memory-friendly sequential staging."""
+    store = get_mg_store()
+    # Prepare track payloads without holding all file bytes
+    track_payloads = []
+    for t in targets:
+        track_payloads.append({
+            "index": t.get("index", 0),
+            "filename": t.get("filename") or "track.mp3",
+            "title": t.get("title"),
+            "artist": t.get("artist") or t.get("performer"),
+            "duration": t.get("duration"),
+            "output_path": t.get("output_path"),
+            "cover": t.get("cover"),
+        })
+    op_id = store.create_operation(
+        owner_id=owner_id,
+        source1_chat_id=source1_chat_id,
+        dest_chat_id=dest_chat_id,
+        tracks=track_payloads,
+        meta={"dest_slot": dest_slot},
+    )
+    context.user_data["af_mg_last_op_id"] = op_id
+    store.set_operation_status(op_id, album_media_group.ST_PENDING)
+
+    # Stage one-by-one
+    staged_ok = 0
+    for i, t in enumerate(track_payloads):
+        status, info = await stage_one_track_to_source1(context.bot, source1_chat_id, t)
+        if status == "sent":
+            store.mark_track_staged(
+                op_id,
+                int(t["index"]),
+                int(info["message_id"]),
+                info["file_id"],
+                info.get("file_unique_id") or "",
+            )
+            staged_ok += 1
+            # free heavy cover bytes from payload after stage
+            t["cover"] = None
+            if isinstance(targets[i], dict):
+                # keep path for potential retry of single AF; cover can stay if needed
+                pass
+        elif status == "unknown":
+            store.mark_track_failed(op_id, int(t["index"]))
+            return (
+                f"❌ انتقال به Source 1 در ترک {t.get('index')} نامشخص ماند (شبکه).\n"
+                f"عملیات {op_id[:8]}… متوقف شد؛ پیام‌های staged باقی ماندند."
+            )
+        else:
+            store.mark_track_failed(op_id, int(t["index"]))
+            return (
+                f"❌ انتقال ترک {t.get('index')} به Source 1 ناموفق بود: {info}\n"
+                f"ارسال گروهی شروع نشد."
+            )
+        await asyncio.sleep(0.35)
+
+    if not store.all_tracks_staged(op_id):
+        return "❌ همه ترک‌ها در Source 1 تأیید نشدند؛ Media Group شروع نشد."
+
+    store.set_operation_status(op_id, album_media_group.ST_STAGED)
+    groups = store.ensure_groups(op_id)
+    db_tracks = {int(tr["track_index"]): tr for tr in store.get_tracks(op_id)}
+
+    sent_g = failed_g = unknown_g = 0
+    for g in groups:
+        if g.get("status") == album_media_group.ST_SENT:
+            sent_g += 1
+            continue
+        idxs = json.loads(g["track_indexes_json"])
+        staged = []
+        for ti in idxs:
+            tr = db_tracks.get(int(ti))
+            if not tr or not tr.get("file_id"):
+                store.set_group_status(op_id, int(g["group_index"]), album_media_group.ST_FAILED, "missing file_id")
+                failed_g += 1
+                staged = None
+                break
+            staged.append(tr)
+        if staged is None:
+            continue
+        store.set_group_status(op_id, int(g["group_index"]), album_media_group.ST_SENDING)
+        status, detail = await send_mg_group_to_dest(context.bot, dest_chat_id, staged)
+        if status == "sent":
+            store.set_group_status(op_id, int(g["group_index"]), album_media_group.ST_SENT)
+            # mark per-track AF status for UI
+            for ti in idxs:
+                for t in targets:
+                    if int(t.get("index", -1)) == int(ti):
+                        _set_status_for_slot(t, dest_slot, "sent")
+                        t.setdefault("selected_slots", {})[str(dest_slot)] = False
+            sent_g += 1
+        elif status == "unknown":
+            store.set_group_status(op_id, int(g["group_index"]), album_media_group.ST_UNKNOWN, str(detail))
+            unknown_g += 1
+            return (
+                f"❓ گروه {int(g['group_index'])+1} وضعیت نامشخص (شبکه).\n"
+                f"گروه‌های قبلی ارسال‌شده مجدداً فرستاده نمی‌شوند.\n"
+                f"op={op_id[:8]}… | موفق {sent_g} | نامشخص {unknown_g}"
+            )
+        else:
+            store.set_group_status(op_id, int(g["group_index"]), album_media_group.ST_FAILED, str(detail))
+            failed_g += 1
+            return (
+                f"❌ گروه {int(g['group_index'])+1} ناموفق: {detail}\n"
+                f"پیام‌های Source 1 حفظ شدند. op={op_id[:8]}…"
+            )
+        await asyncio.sleep(0.5)
+
+    if not store.groups_all_sent(op_id):
+        return f"ارسال ناقص. موفق {sent_g} | ناموفق {failed_g} | نامشخص {unknown_g}"
+
+    store.set_operation_status(op_id, album_media_group.ST_CLEANUP_PENDING)
+    ok, cleanup_msg = await cleanup_source1_for_op(context.bot, store, op_id)
+    sizes = [len(json.loads(g["track_indexes_json"])) for g in store.get_groups(op_id)]
+    return (
+        f"✅ Media Group تمام شد.\n"
+        f"ترک‌ها: {len(track_payloads)} | گروه‌ها: {sizes}\n"
+        f"{cleanup_msg}"
+    )
+
+
 async def send_album_tracks_as_media_groups(bot, chat_id, targets: list) -> tuple:
     """Backward-compatible name: sequential single sends (no Media Group)."""
     sent_n = failed_n = unknown_n = 0
@@ -8303,6 +8631,14 @@ def af_album_keyboard(tracks: List[dict], slot: str = "1") -> InlineKeyboardMark
     ])
     rows.append([InlineKeyboardButton("🚀 ارسال انتخاب‌شده‌ها", callback_data=f"autofw:album_send:{slot}")])
     rows.append([InlineKeyboardButton("🔄 تلاش مجدد ناموفق‌ها", callback_data=f"autofw:album_retry:{slot}")])
+    rows.append([InlineKeyboardButton(
+        "📦 ارسال Media Group (Source 1)",
+        callback_data=f"autofw:album_mg_send:{slot}",
+    )])
+    rows.append([InlineKeyboardButton(
+        "🧹 پاک‌سازی Source 1 (عملیات جاری)",
+        callback_data="autofw:album_mg_cleanup",
+    )])
     rows.append([
         InlineKeyboardButton("📢 کانال ۱", callback_data="autofw:album_slot:1"),
         InlineKeyboardButton("📢 کانال ۲", callback_data="autofw:album_slot:2"),
