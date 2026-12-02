@@ -1,6 +1,7 @@
 import os
 import asyncio
 import time
+from datetime import datetime, timezone
 import re
 import json
 import shutil
@@ -20,6 +21,7 @@ import self_scan
 import channel_repo
 import internet_lookup
 import archive_roulette
+import archive_album
 from io import BytesIO
 
 from PIL import Image
@@ -238,21 +240,21 @@ ADMIN_IDS = _parse_admin_ids(os.getenv("ADMIN_IDS", ""))
 MAX_SIZE = 20 * 1024 * 1024
 DATA_DIR = Path(os.getenv("DATA_DIR", "data"))
 DEFAULTS_FILE = DATA_DIR / "user_defaults.json"
-VERSION = "v8.3.2"
+VERSION = "v9.0.0"
 VERSION_CHANGES = [
-    "فارسی‌سازی کامل منوی گردونه آرتیست‌ها",
-    "بازطراحی ناوبری گردونه با ویرایش پیام قبلی به‌جای ارسال منوهای تکراری",
-    "افزودن مرحلهٔ تأیید برای افزودن آرتیست و پاک کردن تاریخچه",
-    "صفحهٔ مستقل تاریخچه با امکان پاک‌سازی تأییدشده",
-    "بهبود انیمیشن چرخش با نمایش نام‌ها و توقف تدریجی روی نتیجهٔ واقعی",
-    "افزودن ماژول مستقل Archive Roulette برای انتخاب تصادفی آرتیست",
-    "مدیریت آرتیست‌های فعال، خارج‌شده و آرشیوشده با شناسه‌های ثابت",
-    "ثبت تاریخچه و آخرین نتیجهٔ چرخش",
-    "بکاپ JSON خودکار پس از هر انتخاب موفق و ارسال به گفت‌وگوی خصوصی",
-    "بکاپ JSON دستی و بازیابی با اعتبارسنجی فایل و تأیید کاربر",
-    "ارسال بکاپ اضطراری پیش از جایگزینی اطلاعات در Restore",
-    "هماهنگ‌سازی شماره نسخه در فایل‌های اصلی روی 8.3.2",
-    "حفظ قابلیت‌های قبلی نسخه‌های 8.2.0 تا 8.2.2",
+    "مدیریت سراسری منوها و پیام‌های موقت در تمام مسیرهای ربات",
+    "منوی سه‌گزینه‌ای پس از انتخاب آرتیست در Archive Roulette",
+    "انتقال مستقیم active/removed به archived با حفظ شناسه و تاریخچه",
+    "Backup فقط پس از عملیات موفق وضعیت (نه پس از Spin Again)",
+    "Archive Album Mode یکپارچه با Album Mode و قابلیت ادامه پس از Restart",
+    "گروه‌بندی هوشمند Auto Forward (۴ تا ۱۰ آهنگ) با Media Group واقعی",
+    "قابلیت Convert Artist در ویرایشگر آلبوم با حفظ همکاری‌ها",
+    "پنل Statistics مدیریتی با کاربران فعال روزانه/هفتگی/ماهانه",
+    "Export/Import آمار و Backup/Restore کامل داده‌ها",
+    "دستور مخفی /M9",
+    "اصلاحات گسترده Album Mode، ویرایشگر، Apply to All و Album Tools",
+    "Select All / Deselect All در Group Edit",
+    "پایداری داده روی EthioDeploy و ثبت دقیق آمار از نسخه ۹",
 ]
 UNRELEASED_COVER_FILE = DATA_DIR / "unreleased_track_cover.jpg"
 ADMIN_REGISTRY_FILE = DATA_DIR / "admin_registry.json"
@@ -938,6 +940,10 @@ def album_track_pick_keyboard(tracks, page: int = 0, per_page: int = 8) -> Inlin
 def get_roulette_store():
     return archive_roulette.ArchiveRouletteStore(DATA_DIR)
 
+def get_archive_album_store():
+    return archive_album.ArchiveAlbumStore(DATA_DIR)
+
+
 
 def archive_roulette_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
@@ -954,11 +960,20 @@ def archive_roulette_keyboard() -> InlineKeyboardMarkup:
 
 
 def roulette_result_keyboard(artist_id: str) -> InlineKeyboardMarkup:
+    """Post-spin menu: exactly three options (v9)."""
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("📚 شروع آرشیو با Archive Mode", callback_data=f"arou:start_archive:{artist_id}")],
+        [InlineKeyboardButton("🎡 چرخش مجدد", callback_data="arou:spin_again")],
+        [InlineKeyboardButton("⏸ فعلاً نه", callback_data="arou:dismiss_result")],
+    ])
+
+
+def roulette_status_keyboard(artist_id: str) -> InlineKeyboardMarkup:
+    """Status actions available from lists / manage (not post-spin)."""
     return InlineKeyboardMarkup([
         [InlineKeyboardButton("🚫 خارج کردن از گردونه", callback_data=f"arou:status:removed:{artist_id}")],
-        [InlineKeyboardButton("🏁 علامت‌گذاری به‌عنوان تکمیل‌شده", callback_data=f"arou:status:archived:{artist_id}")],
+        [InlineKeyboardButton("🏁 انتقال به آرشیوشده‌ها", callback_data=f"arou:status:archived:{artist_id}")],
         [InlineKeyboardButton("✅ نگه‌داشتن در گردونه", callback_data=f"arou:status:active:{artist_id}")],
-        [InlineKeyboardButton("🎡 چرخش مجدد", callback_data="arou:spin")],
         [InlineKeyboardButton("🔙 بازگشت به گردونه", callback_data="arou:menu")],
     ])
 
@@ -1195,17 +1210,15 @@ def main_editor_keyboard(is_album: bool = False) -> InlineKeyboardMarkup:
             InlineKeyboardButton("💿 Other Album", callback_data="action:other_album"),
         ],
         [
-            InlineKeyboardButton(
-                "📌 Apply Default Tags", callback_data="action:defaults"
-            ),
+            InlineKeyboardButton("📌 Apply Default Tags", callback_data="action:defaults"),
+        ],
+        [
+            InlineKeyboardButton("🏷️ Unreleased Track", callback_data="action:unreleased"),
         ],
         [
             InlineKeyboardButton("📩 Save", callback_data="action:save"),
         ],
     ]
-    buttons.append(
-        [InlineKeyboardButton("🏷️ Unreleased Track", callback_data="action:unreleased")]
-    )
     if is_album:
         buttons.append(
             [InlineKeyboardButton("🔙 Back to Album", callback_data="album:back")]
@@ -1467,6 +1480,14 @@ def save_admin_registry(data: dict) -> None:
 def remember_seen_user(user) -> None:
     if not user:
         return
+    try:
+        StatisticsStore(DATA_DIR).record_user(
+            user.id,
+            getattr(user, "username", "") or "",
+            getattr(user, "first_name", "") or "",
+        )
+    except Exception:
+        pass
     registry = load_admin_registry()
     record = {
         "username": (user.username or "").lower(),
@@ -1556,6 +1577,11 @@ def admin_panel_keyboard():
         [InlineKeyboardButton("💾 فضای ذخیره‌سازی", callback_data="admin:storage"),
          InlineKeyboardButton("⚠️ خطاهای اخیر", callback_data="admin:errors")],
         [InlineKeyboardButton("🧾 فعالیت‌های مدیریتی", callback_data="admin:activity")],
+        [InlineKeyboardButton("📊 آمار ربات", callback_data="admin:stats")],
+        [InlineKeyboardButton("📤 Export آمار", callback_data="admin:export_stats"),
+         InlineKeyboardButton("📥 Import آمار", callback_data="admin:import_stats")],
+        [InlineKeyboardButton("📦 Backup همه داده‌ها", callback_data="admin:backup_all"),
+         InlineKeyboardButton("♻️ Restore همه داده‌ها", callback_data="admin:restore_all")],
     ])
 
 
@@ -1604,6 +1630,73 @@ async def admin_callback_handler(update: Update, context: ContextTypes.DEFAULT_T
     elif data == "admin:bot":
         uptime = max(0, int(time.time() - BOT_STARTED_AT))
         await query.message.reply_text(f"🤖 وضعیت اجرا: فعال\n📦 نسخه: {VERSION}\n⏱ زمان فعالیت این اجرا: {uptime // 3600} ساعت و {(uptime % 3600) // 60} دقیقه\n👥 ادمین‌های پنل: {len(managed_admin_ids())}")
+    elif data == "admin:stats":
+        try:
+            s = StatisticsStore(DATA_DIR).summary()
+            last = s.get("last_activity") or 0
+            last_txt = datetime.fromtimestamp(last, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC") if last else "—"
+            growth = s.get("growth") or []
+            growth_txt = "\n".join(f"  {g.get('date')}: users={g.get('users')} ops={g.get('ops')}" for g in growth[-7:]) or "  (هنوز داده رشد ثبت نشده)"
+            msg = (
+                "📊 آمار ربات (از نسخه ۹)\n\n"
+                f"👥 Total Users: {s['total_users']}\n"
+                f"📅 Daily Active Users: {s['daily_active']}\n"
+                f"📆 Weekly Active Users: {s['weekly_active']}\n"
+                f"🗓 Monthly Active Users: {s['monthly_active']}\n"
+                f"🆕 New Users Today: {s['new_users_today']}\n"
+                f"⚙️ Total Operations: {s['total_operations']}\n"
+                f"🎵 Processed Songs: {s['processed_songs']}\n"
+                f"💿 Created Albums: {s['created_albums']}\n"
+                f"📚 Archive Mode Usage: {s['archive_mode_usage']}\n"
+                f"📦 Archive Album Mode Usage: {s['archive_album_mode_usage']}\n"
+                f"🚀 Auto Forward Usage: {s['auto_forward_usage']}\n"
+                f"🎡 Roulette Spins: {s['roulette_spins']}\n"
+                f"⏱ Last Activity: {last_txt}\n\n"
+                f"📈 Growth (last days):\n{growth_txt}"
+            )
+            await query.message.reply_text(msg)
+        except Exception as exc:
+            await query.message.reply_text(f"❌ خواندن آمار ناموفق بود: {exc}")
+    elif data == "admin:export_stats":
+        try:
+            payload = StatisticsStore(DATA_DIR).export_payload()
+            raw = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
+            from io import BytesIO
+            bio = BytesIO(raw)
+            bio.name = f"bot_statistics_{int(time.time())}.json"
+            await context.bot.send_document(chat_id=query.from_user.id, document=bio, caption="📤 Export آمار ربات")
+        except Exception as exc:
+            await query.message.reply_text(f"❌ Export آمار ناموفق: {exc}")
+    elif data == "admin:import_stats":
+        context.user_data["waiting"] = "admin_import_stats_file"
+        await query.message.reply_text("📥 فایل JSON آمار را به‌صورت Document بفرست. داده‌های فعلی تا تأیید تغییر نمی‌کند.")
+    elif data == "admin:backup_all":
+        try:
+            # Bundle roulette + stats + key json files
+            import zipfile
+            from io import BytesIO
+            buf = BytesIO()
+            with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+                # statistics
+                stats_payload = StatisticsStore(DATA_DIR).export_payload()
+                zf.writestr("bot_statistics.json", json.dumps(stats_payload, ensure_ascii=False, indent=2))
+                # archive roulette per-user files
+                roulette_dir = DATA_DIR / "archive_roulette"
+                if roulette_dir.exists():
+                    for p in roulette_dir.glob("*.json"):
+                        zf.write(p, arcname=f"archive_roulette/{p.name}")
+                for name in ("admin_registry.json", "auto_forward_channels.json", "user_defaults.json", "repo_channels.json"):
+                    fp = DATA_DIR / name
+                    if fp.exists():
+                        zf.write(fp, arcname=name)
+            buf.seek(0)
+            buf.name = f"mtb_full_backup_{int(time.time())}.zip"
+            await context.bot.send_document(chat_id=query.from_user.id, document=buf, caption="📦 Backup کامل داده‌ها (v9)")
+        except Exception as exc:
+            await query.message.reply_text(f"❌ Backup کامل ناموفق: {exc}")
+    elif data == "admin:restore_all":
+        context.user_data["waiting"] = "admin_restore_all_file"
+        await query.message.reply_text("♻️ فایل ZIP بکاپ کامل را بفرست. قبل از جایگزینی، از وضعیت فعلی بکاپ اضطراری گرفته می‌شود.")
     elif data == "admin:channels":
         uid = query.from_user.id if query.from_user else None
         ch1 = get_af_channel(context, "1", uid)
@@ -1690,6 +1783,11 @@ async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "حالا می‌تونی آهنگ تکی بفرستی یا از دکمه‌های پایین استفاده کنی.",
             reply_markup=main_reply_keyboard(),
         )
+
+
+async def m9_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Secret v9 easter egg — no menu, no extra features."""
+    await update.effective_message.reply_text("حدس می‌زدم بالاخره یه روز این دستور رو بزنی.")
 
 
 async def version_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -2798,6 +2896,54 @@ async def receive_audio(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # Prefer Telegram Audio (Music), then Document. Never crash on missing media.
     document, media_source, resolved_name = resolve_incoming_audio(message)
 
+    # ---------- Archive Album Mode: collect all / match per album ----------
+    waiting_aa = context.user_data.get("waiting")
+    if waiting_aa in ("archive_album_collect", "archive_album_match") and document is not None:
+        uid = update.effective_user.id if update.effective_user else None
+        store = get_archive_album_store()
+        file_id = getattr(document, "file_id", "") or ""
+        file_unique_id = getattr(document, "file_unique_id", "") or ""
+        file_name = resolved_name or getattr(document, "file_name", None) or ""
+        title = getattr(document, "title", None) or ""
+        performer = getattr(document, "performer", None) or ""
+        duration = int(getattr(document, "duration", 0) or 0)
+        if waiting_aa == "archive_album_collect":
+            store.register_track(
+                uid,
+                file_id=file_id,
+                file_unique_id=file_unique_id,
+                message_id=message.message_id,
+                chat_id=message.chat_id,
+                file_name=file_name,
+                title=title,
+                artist=performer,
+                duration=duration,
+            )
+            n = len(store.load(uid).get("tracks") or [])
+            # Lightweight ack every few tracks to avoid spam
+            if n == 1 or n % 10 == 0:
+                await message.reply_text(f"📥 ثبت شد: {n} آهنگ (ارسال را ادامه بده یا اتمام را بزن)")
+            return
+        # match phase
+        track, reason = store.match_incoming(
+            uid,
+            file_id=file_id,
+            file_unique_id=file_unique_id,
+            file_name=file_name,
+            title=title,
+            duration=duration,
+        )
+        if reason == "matched" and track:
+            store.assign_track(uid, track["id"])
+            await message.reply_text(f"✅ تطبیق: {track.get('original_title') or track.get('file_name') or track['id'][:8]}")
+        elif reason == "ambiguous":
+            await message.reply_text("⚠️ چند آهنگ مشابه پیدا شد؛ این مورد به‌صورت خودکار اختصاص داده نشد. نام فایل/عنوان متفاوت بفرست یا بعداً دستی بررسی کن.")
+        elif reason == "already_assigned":
+            await message.reply_text("ℹ️ این آهنگ قبلاً به آلبومی اختصاص یافته است.")
+        else:
+            await message.reply_text("❌ در فهرست اولیه پیدا نشد یا قبلاً مصرف شده است.")
+        return
+
     # Archive Roulette JSON restore intake (independent from MP3 editing).
     if context.user_data.get("waiting") == "archive_roulette_restore_file":
         if not message.document or not (message.document.file_name or "").lower().endswith(".json"):
@@ -3812,6 +3958,57 @@ async def receive_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await send_temporary_prompt(update.message, context, "مقدار خالی قابل ذخیره نیست.")
         return
 
+    # Convert Artist: step 1 old name, step 2 new name
+    if waiting == "album_convert_artist_old":
+        old_name = re.sub(r"\s+", " ", value).strip()
+        if not old_name:
+            await update.message.reply_text("نام قدیمی خالی است؛ دوباره بفرست.")
+            return
+        context.user_data["album_convert_artist_old"] = old_name
+        context.user_data["waiting"] = "album_convert_artist_new"
+        try:
+            await update.message.delete()
+        except Exception:
+            pass
+        await update.message.reply_text(
+            f"نام قدیمی: {old_name}\n\nحالا نام جدید هنرمند را بفرست:",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Back to Album", callback_data="album:back")]]),
+        )
+        return
+
+    if waiting == "album_convert_artist_new":
+        new_name = re.sub(r"\s+", " ", value).strip()
+        old_name = context.user_data.get("album_convert_artist_old") or ""
+        if not new_name:
+            await update.message.reply_text("نام جدید خالی است؛ دوباره بفرست.")
+            return
+        tracks = context.user_data.get("album_tracks", [])
+        changed = 0
+        samples = []
+        for item in tracks:
+            track_path = item.get("path")
+            if not track_path or not os.path.isfile(track_path):
+                continue
+            tags = get_tags(track_path)
+            artist_value = str(tags.get("artist", "") or "")
+            updated = convert_artist_name(artist_value, old_name, new_name)
+            if updated != artist_value:
+                set_tag(track_path, "artist", updated)
+                changed += 1
+                if len(samples) < 5:
+                    samples.append(f"{artist_value} → {updated}")
+        context.user_data["waiting"] = None
+        context.user_data.pop("album_convert_artist_old", None)
+        try:
+            await update.message.delete()
+        except Exception:
+            pass
+        msg = f"✅ Convert Artist انجام شد.\n«{old_name}» → «{new_name}»\nتعداد ترک تغییرکرده: {changed}"
+        if samples:
+            msg += "\n\nنمونه:\n" + "\n".join(samples)
+        await update.message.reply_text(msg)
+        return
+
     # Remove one exact artist name from the Artist tag across the active album.
     if waiting == "album_remove_artist_name":
         target = re.sub(r"\s+", " ", value).strip()
@@ -3867,10 +4064,10 @@ async def receive_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         key = context.user_data.get("album_selected_key")
         selected = set(context.user_data.get("album_selected", []))
         tracks = [t for t in context.user_data.get("album_tracks", []) if t.get("index") in selected and t.get("path") and os.path.isfile(t["path"])]
-        allowed = {"artist", "albumartist", "album", "genre", "composer", "publisher", "year", "comment"}
+        allowed = {"title", "artist", "albumartist", "album", "genre", "composer", "publisher", "year", "comment", "track", "disc"}
         if key not in allowed or not tracks:
             context.user_data["waiting"] = None
-            await update.message.reply_text("انتخاب یا فیلد معتبر نیست.")
+            await update.message.reply_text("انتخاب یا فیلد معتبر نیست. از دکمه‌ها فیلد را انتخاب کن یا ترک‌ها را دوباره انتخاب کن.")
             return
         backups = []
         try:
@@ -3914,11 +4111,12 @@ async def receive_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     if waiting == "album_all_value":
-        key = context.user_data.get("album_all_key")
+        key = context.user_data.get("album_all_key") or context.user_data.get("album_all_field")
         tracks = context.user_data.get("album_tracks", [])
-        if key not in {"artist", "albumartist", "album", "genre", "composer", "publisher", "year", "comment"}:
+        allowed_all = {"title", "artist", "albumartist", "album", "genre", "composer", "publisher", "year", "comment", "track", "disc"}
+        if key not in allowed_all:
             context.user_data["waiting"] = None
-            await update.message.reply_text("فیلد انتخاب‌شده معتبر نیست.")
+            await update.message.reply_text("فیلد انتخاب‌شده معتبر نیست. از دکمه‌های منو فیلد را انتخاب کن.")
             return
         backups = []
         try:
@@ -4005,8 +4203,80 @@ async def receive_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context.user_data["albumtools_copy_mode"] = True
         return
 
+    # ---------- Archive Album Mode text stages ----------
+    if waiting == "archive_album_count":
+        if not value.isdigit() or int(value) < 1 or int(value) > 200:
+            await send_temporary_prompt(update.message, context, "تعداد آلبوم باید عدد بین ۱ تا ۲۰۰ باشد.")
+            return
+        count = int(value)
+        artist = context.user_data.get("archive_album_artist") or ""
+        artist_id = context.user_data.get("archive_album_artist_id")
+        store = get_archive_album_store()
+        store.start_session(
+            update.effective_user.id,
+            artist_name=artist,
+            artist_id=artist_id,
+            album_count=count,
+        )
+        context.user_data["waiting"] = "archive_album_collect"
+        context.user_data["archive_album_mode"] = True
+        try:
+            await update.message.delete()
+        except Exception:
+            pass
+        await update.message.reply_text(
+            f"📚 Archive Album Mode\nآرتیست: {artist or '—'}\nتعداد آلبوم: {count}\n\n"
+            "حالا **تمام آهنگ‌های این آرتیست** را یکجا بفرست.\n"
+            "پس از اتمام ارسال، دکمه «اتمام ارسال آهنگ‌ها» را بزن.",
+            parse_mode=ParseMode.MARKDOWN,
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("✅ اتمام ارسال آهنگ‌ها", callback_data="aalbum:finish_collect")],
+                [InlineKeyboardButton("❌ لغو", callback_data="aalbum:cancel")],
+            ]),
+        )
+        try:
+            from statistics import StatisticsStore
+            StatisticsStore(DATA_DIR).record_operation(update.effective_user.id, archive_album_mode=True)
+        except Exception:
+            pass
+        return
+
+    if waiting == "archive_album_name":
+        name = re.sub(r"\s+", " ", value).strip()
+        if not name:
+            await send_temporary_prompt(update.message, context, "نام آلبوم خالی است.")
+            return
+        store = get_archive_album_store()
+        uid = update.effective_user.id
+        try:
+            data = store.set_album_name(uid, name)
+        except archive_album.ArchiveAlbumError as exc:
+            await update.message.reply_text(f"❌ {exc}")
+            return
+        idx = int(data.get("current_album_index") or 0) + 1
+        total = int(data.get("album_count") or 0)
+        context.user_data["waiting"] = "archive_album_match"
+        try:
+            await update.message.delete()
+        except Exception:
+            pass
+        await update.message.reply_text(
+            f"{store.progress_text(uid)}\n\n"
+            f"آلبوم «{name}» ثبت شد ({idx}/{total}).\n"
+            "حالا فقط آهنگ‌های **همین آلبوم** را دوباره بفرست تا تطبیق داده شوند.\n"
+            "پس از اتمام، «اتمام آلبوم» را بزن.",
+            parse_mode=ParseMode.MARKDOWN,
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("✅ اتمام این آلبوم و ادامه", callback_data="aalbum:finish_album")],
+                [InlineKeyboardButton("🔙 تغییر نام آلبوم", callback_data="aalbum:rename")],
+                [InlineKeyboardButton("❌ لغو", callback_data="aalbum:cancel")],
+            ]),
+        )
+        return
+
     # هنرمندان اصلی آلبوم
     if waiting == "album_main_artists":
+
         artists = [a.strip() for a in re.split(r"\s*,\s*", value) if a.strip()]
         if not artists:
             await send_temporary_prompt(update.message, context, "حداقل یک نام هنرمند بفرست.")
@@ -4308,18 +4578,98 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     parse_mode=ParseMode.MARKDOWN,
                     reply_markup=roulette_result_keyboard(artist["id"]),
                 )
+                # v9: no automatic backup after spin; backup only after real status changes
                 try:
-                    await send_roulette_backup(uid, context, "auto")
-                except Exception as backup_exc:
-                    print("Archive Roulette auto-backup delivery failed:", repr(backup_exc))
-                    await context.bot.send_message(chat_id=uid, text="⚠️ انتخاب ثبت شد، اما ارسال بکاپ خودکار ناموفق بود. از گزینهٔ بکاپ دستی استفاده کن.")
+                    from statistics import StatisticsStore
+                    StatisticsStore(DATA_DIR).record_operation(uid, roulette_spin=True)
+                except Exception:
+                    pass
+                return
+
+            if data == "arou:spin_again":
+                # Spin Again: no backup; just re-run spin UI
+                data = "arou:spin"
+                # fall through by re-entering spin logic via recursive-style call
+                current = store.load(uid)
+                if not any(a["status"] == "active" for a in current["artists"]):
+                    await roulette_edit(query, "گردونه هنوز آرتیست فعالی ندارد. ابتدا آرتیست اضافه کن.", archive_roulette_keyboard())
+                    return
+                result = store.spin(uid)
+                artist = result["artist"]
+                active_names = [a["name"] for a in result["data"]["artists"] if a["status"] == "active"]
+                frames = []
+                for i in range(13):
+                    if active_names:
+                        frames.append(active_names[(i * 7 + i * i) % len(active_names)])
+                if frames:
+                    frames[-1] = artist["name"]
+                await roulette_edit(query, "🎡 گردونه آرتیست‌ها\n\nآماده‌ای؟", None)
+                total_steps = len(frames)
+                for i, name in enumerate(frames):
+                    delay = 0.20 + (i / max(1, total_steps - 1)) ** 2 * 0.95
+                    await asyncio.sleep(delay)
+                    try:
+                        await query.message.edit_text(
+                            f"🎡 گردونه در حال چرخش است...\n\n"
+                            f"✨ {escape_md(name)} ✨\n\n"
+                            f"{'🔹' * (1 + (i % 4))}",
+                            parse_mode=ParseMode.MARKDOWN
+                        )
+                    except TelegramError:
+                        pass
+                await query.message.edit_text(
+                    f"🎉 نتیجهٔ گردونه\n\n🏆 **{escape_md(artist['name'])}**\n\n"
+                    f"آرتیست‌های فعال: {sum(a['status']=='active' for a in result['data']['artists'])}",
+                    parse_mode=ParseMode.MARKDOWN,
+                    reply_markup=roulette_result_keyboard(artist["id"]),
+                )
+                try:
+                    from statistics import StatisticsStore
+                    StatisticsStore(DATA_DIR).record_operation(uid, roulette_spin=True)
+                except Exception:
+                    pass
+                return
+
+            if data == "arou:dismiss_result":
+                await roulette_edit(query, "🎡 گردونه آرتیست‌ها\n\nنتیجه نادیده گرفته شد.", archive_roulette_keyboard())
+                return
+
+            if data.startswith("arou:start_archive:"):
+                artist_id = data.rsplit(":", 1)[1]
+                current = store.load(uid)
+                target = next((a for a in current["artists"] if a["id"] == artist_id), None)
+                if not target:
+                    await roulette_edit(query, "آرتیست پیدا نشد.", archive_roulette_keyboard())
+                    return
+                # Enter Archive Mode flow with prefilled artist name
+                context.user_data["waiting"] = "archive_album_count"
+                context.user_data["archive_album_artist"] = target["name"]
+                context.user_data["archive_album_artist_id"] = target["id"]
+                context.user_data["archive_album_mode"] = True
+                await roulette_edit(
+                    query,
+                    f"📚 Archive Album Mode\n\nآرتیست: **{escape_md(target['name'])}**\n\n"
+                    f"تعداد آلبوم‌های این آرتیست را وارد کن (عدد):",
+                    InlineKeyboardMarkup([[InlineKeyboardButton("❌ لغو", callback_data="arou:menu")]]),
+                    parse_mode=ParseMode.MARKDOWN,
+                )
                 return
 
             if data.startswith("arou:status:"):
                 _, _, status, artist_id = data.split(":", 3)
                 item = store.set_status(uid, artist_id, status)
-                label = {"active":"در گردونه باقی ماند","removed":"از گردونه خارج شد","archived":"به‌عنوان تکمیل‌شده ثبت شد"}[status]
+                label = {
+                    "active": "در گردونه باقی ماند",
+                    "removed": "از گردونه خارج شد",
+                    "archived": "به آرشیوشده‌ها منتقل شد",
+                }[status]
                 await roulette_edit(query, f"✅ {item['name']} {label}.", archive_roulette_keyboard())
+                # v9: backup after successful status change (remove / transfer)
+                if status in ("removed", "archived"):
+                    try:
+                        await send_roulette_backup(uid, context, "auto")
+                    except Exception as backup_exc:
+                        print("Archive Roulette status-change backup failed:", repr(backup_exc))
                 return
 
             if data.startswith("arou:delete:"):
@@ -5944,12 +6294,65 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     if data == "albumtools:copy":
-        context.user_data["waiting"]="albumtools_copy_fields"
-        await query.message.reply_text("نام فیلدهایی که می‌خواهی کپی شوند را با کاما بفرست. مثال: genre, composer, albumartist")
+        context.user_data["albumtools_copy_keys"] = []
+        context.user_data.pop("albumtools_copy_mode", None)
+        await safe_delete_message(query.message)
+        await query.message.chat.send_message(
+            "📋 فیلدهایی که باید کپی شوند را انتخاب کن (می‌توانی چندتایی بزنی)، سپس Continue:",
+            reply_markup=_copy_fields_keyboard([]),
+        )
+        return
+
+    if data.startswith("albumtools:copyfield:"):
+        key = data.rsplit(":", 1)[1]
+        selected = set(context.user_data.get("albumtools_copy_keys") or [])
+        if key in selected:
+            selected.remove(key)
+        else:
+            selected.add(key)
+        context.user_data["albumtools_copy_keys"] = sorted(selected)
+        try:
+            await query.message.edit_reply_markup(reply_markup=_copy_fields_keyboard(context.user_data["albumtools_copy_keys"]))
+        except Exception:
+            pass
+        return
+
+    if data == "albumtools:copy_continue":
+        keys = context.user_data.get("albumtools_copy_keys") or []
+        if not keys:
+            await query.answer("حداقل یک فیلد انتخاب کن.", show_alert=True)
+            return
+        context.user_data["waiting"] = "albumtools_copy_source"
+        await safe_delete_message(query.message)
+        await query.message.chat.send_message(
+            "شماره ترک مبدأ را بفرست:",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Album Tools", callback_data="album:tools")]]),
+        )
         return
 
     if data == "albumtools:noop":
-        await query.message.reply_text()
+        await query.answer()
+        return
+
+    # ---------- Convert Artist (album-wide exact token replace) ----------
+    if data == "album:convert_artist":
+        tracks = context.user_data.get("album_tracks", [])
+        if not tracks:
+            await query.message.reply_text("آلبوم فعالی برای ویرایش وجود ندارد.")
+            return
+        context.user_data["waiting"] = "album_convert_artist_old"
+        context.user_data.pop("album_convert_artist_old", None)
+        context.user_data.pop("album_convert_artist_new", None)
+        try:
+            await query.message.delete()
+        except Exception:
+            pass
+        await query.message.reply_text(
+            "🔄 Convert Artist\n\n"
+            "نام قدیمی هنرمند را بفرست (تطبیق دقیق توکن، نه substring).\n"
+            "مثال: tm  یا  Khalseh",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Back to Album", callback_data="album:back")]]),
+        )
         return
 
     # ---------- حذف یک آرتیست از فیلد Artist تمام ترک‌های آلبوم ----------
@@ -6020,7 +6423,92 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await show_album_overview(query, context)
         return
 
+    # ---------- Archive Album Mode callbacks ----------
+    if isinstance(data, str) and data.startswith("aalbum:"):
+        uid = query.from_user.id if query.from_user else None
+        store = get_archive_album_store()
+        if data == "aalbum:cancel":
+            store.clear(uid)
+            for k in list(context.user_data.keys()):
+                if str(k).startswith("archive_album"):
+                    context.user_data.pop(k, None)
+            context.user_data["waiting"] = None
+            context.user_data["archive_album_mode"] = False
+            await safe_delete_message(query.message)
+            await query.message.chat.send_message("❌ Archive Album Mode لغو شد.", reply_markup=main_reply_keyboard())
+            return
+        if data == "aalbum:finish_collect":
+            try:
+                data_sess = store.finish_collect_all(uid)
+            except archive_album.ArchiveAlbumError as exc:
+                await query.answer(str(exc), show_alert=True)
+                return
+            n = len(data_sess.get("tracks") or [])
+            context.user_data["waiting"] = "archive_album_name"
+            await safe_delete_message(query.message)
+            await query.message.chat.send_message(
+                f"✅ {n} آهنگ اولیه ثبت شد.\n\n{store.progress_text(uid)}\n\n"
+                f"نام **آلبوم ۱ از {data_sess.get('album_count')}** را بفرست:",
+                parse_mode=ParseMode.MARKDOWN,
+                reply_markup=InlineKeyboardMarkup([
+                    [InlineKeyboardButton("❌ لغو", callback_data="aalbum:cancel")],
+                ]),
+            )
+            return
+        if data == "aalbum:rename":
+            context.user_data["waiting"] = "archive_album_name"
+            await safe_delete_message(query.message)
+            await query.message.chat.send_message(
+                "نام جدید آلبوم را بفرست:",
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("❌ لغو", callback_data="aalbum:cancel")]]),
+            )
+            return
+        if data == "aalbum:finish_album":
+            data_sess = store.mark_album_completed(uid)
+            phase = data_sess.get("phase")
+            await safe_delete_message(query.message)
+            if phase == "album_name":
+                idx = int(data_sess.get("current_album_index") or 0) + 1
+                total = int(data_sess.get("album_count") or 0)
+                context.user_data["waiting"] = "archive_album_name"
+                await query.message.chat.send_message(
+                    f"✅ آلبوم قبلی تکمیل شد.\n\n{store.progress_text(uid)}\n\n"
+                    f"نام **آلبوم {idx} از {total}** را بفرست:",
+                    parse_mode=ParseMode.MARKDOWN,
+                    reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("❌ لغو", callback_data="aalbum:cancel")]]),
+                )
+            elif phase == "singles":
+                remaining = store.pending_tracks(uid)
+                context.user_data["waiting"] = "archive_album_singles"
+                await query.message.chat.send_message(
+                    f"{store.progress_text(uid)}\n\n"
+                    f"🎵 {len(remaining)} آهنگ باقی‌مانده به‌عنوان **Singles** شناسایی شد.\n"
+                    "می‌توانی آن‌ها را در حالت تکی/آلبوم پردازش کنی یا فعلاً پایان دهی.",
+                    parse_mode=ParseMode.MARKDOWN,
+                    reply_markup=InlineKeyboardMarkup([
+                        [InlineKeyboardButton("✅ پایان Archive Album", callback_data="aalbum:done")],
+                        [InlineKeyboardButton("❌ لغو", callback_data="aalbum:cancel")],
+                    ]),
+                )
+            else:
+                context.user_data["waiting"] = None
+                context.user_data["archive_album_mode"] = False
+                await query.message.chat.send_message(
+                    f"✅ Archive Album Mode کامل شد.\n\n{store.progress_text(uid)}",
+                    reply_markup=main_reply_keyboard(),
+                )
+            return
+        if data == "aalbum:done":
+            context.user_data["waiting"] = None
+            context.user_data["archive_album_mode"] = False
+            # keep store for resume inspection; user can clear later
+            await safe_delete_message(query.message)
+            await query.message.chat.send_message("✅ جلسه Archive Album بسته شد.", reply_markup=main_reply_keyboard())
+            return
+        return
+
     # ---------- حالت آلبوم ----------
+
 
 
     if data.startswith("afield:"):
@@ -6030,11 +6518,12 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await show_album_overview(query, context)
             return
         context.user_data["waiting"] = "album_all_value"
-        context.user_data["album_all_field"] = key
+        context.user_data["album_all_key"] = key
         await safe_delete_message(query.message)
         await send_temporary_prompt(
             query.message, context,
             f"مقدار جدید برای **{FIELDS.get(key, key)}** را بفرست (اعمال روی همه ترک‌ها):",
+            parse_mode=ParseMode.MARKDOWN,
         )
         return
 
@@ -6044,12 +6533,14 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await safe_delete_message(query.message)
             await show_album_overview(query, context)
             return
-        context.user_data["waiting"] = "album_selected_field"
+        # Button already selected the field — go straight to value prompt
+        context.user_data["waiting"] = "album_selected_value"
         context.user_data["album_selected_key"] = key
         await safe_delete_message(query.message)
         await send_temporary_prompt(
             query.message, context,
             f"مقدار جدید برای **{FIELDS.get(key, key)}** را بفرست (اعمال روی ترک‌های انتخاب‌شده):",
+            parse_mode=ParseMode.MARKDOWN,
         )
         return
 
@@ -6129,6 +6620,18 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         tracks = context.user_data.get("album_tracks", [])
         context.user_data["album_selected"] = []
         await query.message.reply_text("ترک‌هایی را که می‌خواهی ویرایش گروهی شوند انتخاب کن:", reply_markup=album_select_keyboard(tracks, set()))
+        return
+
+    if data == "album:select_all":
+        tracks = context.user_data.get("album_tracks", [])
+        context.user_data["album_selected"] = sorted(t["index"] for t in tracks)
+        await safe_edit_reply_markup(query.message, reply_markup=album_select_keyboard(tracks, set(context.user_data["album_selected"])))
+        return
+
+    if data == "album:deselect_all":
+        tracks = context.user_data.get("album_tracks", [])
+        context.user_data["album_selected"] = []
+        await safe_edit_reply_markup(query.message, reply_markup=album_select_keyboard(tracks, set()))
         return
 
     if data.startswith("album:select:"):
@@ -6230,6 +6733,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             parse_mode=ParseMode.MARKDOWN,
         )
         nav_push(context, "album_all_field", sent.message_id, parent="album_menu")
+        return
 
     if data == "album:defaults":
         tracks = context.user_data.get("album_tracks", [])
@@ -6893,20 +7397,81 @@ def album_select_keyboard(tracks, selected):
         title = tags.get("title", t.get("summary_title", "—"))
         album = (tags.get("album", "—") if tags else t.get("summary_album", "—")) or "—"
         rows.append([InlineKeyboardButton(f"{mark} {idx}. {title} · {album}"[:60], callback_data=f"album:select:{idx}")])
-    rows.append([InlineKeyboardButton("✅ ادامه با انتخاب‌ها", callback_data="album:select_done")])
-    rows.append([InlineKeyboardButton("🔙 بازگشت", callback_data="album:back")])
+    rows.append([
+        InlineKeyboardButton("✅ Select All", callback_data="album:select_all"),
+        InlineKeyboardButton("⬜ Deselect All", callback_data="album:deselect_all"),
+    ])
+    rows.append([InlineKeyboardButton("✅ Continue with Selection", callback_data="album:select_done")])
+    rows.append([InlineKeyboardButton("🔙 Back to Album", callback_data="album:back")])
+    return InlineKeyboardMarkup(rows)
+
+
+def _copy_fields_keyboard(selected_keys) -> InlineKeyboardMarkup:
+    selected = set(selected_keys or [])
+    mapping = [
+        ("Title", "title"), ("Artist", "artist"), ("Album", "album"),
+        ("Year", "year"), ("Genre", "genre"), ("Album Artist", "albumartist"),
+        ("Composer", "composer"), ("Publisher", "publisher"),
+        ("Lyrics", "lyrics"), ("Comment", "comment"),
+    ]
+    rows = []
+    row = []
+    for label, key in mapping:
+        mark = "☑️" if key in selected else "⬜"
+        row.append(InlineKeyboardButton(f"{mark} {label}", callback_data=f"albumtools:copyfield:{key}"))
+        if len(row) == 2:
+            rows.append(row)
+            row = []
+    if row:
+        rows.append(row)
+    rows.append([InlineKeyboardButton("✅ Continue", callback_data="albumtools:copy_continue")])
+    rows.append([InlineKeyboardButton("🔙 Album Tools", callback_data="album:tools")])
     return InlineKeyboardMarkup(rows)
 
 
 def album_tools_keyboard():
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("🔢 شماره‌گذاری مجدد ترک‌ها", callback_data="albumtools:renumber")],
-        [InlineKeyboardButton("💿 تنظیم شماره دیسک", callback_data="albumtools:disc")],
-        [InlineKeyboardButton("↕️ جابه‌جایی دستی ترک‌ها", callback_data="albumtools:reorder")],
-        [InlineKeyboardButton("🔎 فیلتر و بررسی ترک‌ها", callback_data="albumtools:filters")],
-        [InlineKeyboardButton("📋 کپی تگ از یک ترک", callback_data="albumtools:copy")],
-        [InlineKeyboardButton("🔙 بازگشت به آلبوم", callback_data="album:back")],
+        [InlineKeyboardButton("🔢 Renumber Tracks", callback_data="albumtools:renumber")],
+        [InlineKeyboardButton("💿 Set Disc Number", callback_data="albumtools:disc")],
+        [InlineKeyboardButton("↕️ Move Track Groups", callback_data="albumtools:reorder")],
+        [InlineKeyboardButton("🔎 Filter & Inspect Tracks", callback_data="albumtools:filters")],
+        [InlineKeyboardButton("📋 Copy Tags From Track", callback_data="albumtools:copy")],
+        [InlineKeyboardButton("🔙 Back to Album", callback_data="album:back")],
     ])
+
+
+def convert_artist_name(artist_field: str, old_name: str, new_name: str) -> str:
+    """Replace exact artist token in a multi-artist field without substring damage.
+
+    Separators supported: comma, & , feat./ft./featuring, x, /
+    Matching is case-insensitive on the token; collaborators are preserved.
+    """
+    if not artist_field or not old_name:
+        return artist_field or ""
+    import re
+    old = old_name.strip()
+    new = new_name.strip()
+    if not old:
+        return artist_field
+    # Split on common separators while keeping separators for rejoin
+    parts = re.split(r'(\s*[,;&/]\s*|\s+feat\.?\s+|\s+ft\.?\s+|\s+featuring\s+|\s+x\s+)', artist_field, flags=re.IGNORECASE)
+    out = []
+    for p in parts:
+        if re.fullmatch(r'(\s*[,;&/]\s*|\s+feat\.?\s+|\s+ft\.?\s+|\s+featuring\s+|\s+x\s+)', p or "", flags=re.IGNORECASE):
+            out.append(p)
+            continue
+        token = (p or "").strip()
+        if token.casefold() == old.casefold():
+            # Preserve surrounding whitespace style roughly
+            leading = p[:len(p) - len(p.lstrip())] if p else ""
+            trailing = p[len(p.rstrip()):] if p else ""
+            out.append(f"{leading}{new}{trailing}")
+        else:
+            out.append(p)
+    result = "".join(out)
+    # Normalize double spaces
+    result = re.sub(r"  +", " ", result).strip()
+    return result
 
 
 def _album_track_by_index(tracks, idx):
@@ -6960,6 +7525,7 @@ async def show_album_overview(query, context):
         [InlineKeyboardButton("🎯 Select Tracks for Group Edit", callback_data="album:select_menu")],
         [InlineKeyboardButton("🧰 Album Tools", callback_data="album:tools")],
         [InlineKeyboardButton("🗑 Remove Artist from All Tracks", callback_data="album:remove_artist")],
+        [InlineKeyboardButton("🔄 Convert Artist", callback_data="album:convert_artist")],
         [InlineKeyboardButton("📊 Album Summary", callback_data="album:summary")],
         [InlineKeyboardButton("📩 Save All & Send", callback_data="album:save_all")],
     ]
@@ -7440,32 +8006,79 @@ def _is_audio_media_error(exc: BaseException) -> bool:
 
 
 async def send_album_tracks_as_media_groups(bot, chat_id, targets: list) -> tuple:
-    """Backward-compatible name: sequential single sends (no Media Group)."""
+    """Send tracks in real Telegram media groups (4-10 per group) preserving order.
+
+    Uses the v9 grouping algorithm. Temporary failures do not mark tracks as sent
+    so callers can retry without early deletion of staging messages.
+    """
+    from telegram import InputMediaAudio
     sent_n = failed_n = unknown_n = 0
     ordered = sorted(
         [t for t in targets if t.get("_last_send_status") != "sent"],
         key=lambda t: (t.get("index") is None, t.get("index", 0)),
     )
-    for i, t in enumerate(ordered):
-        status, detail = await send_processed_to_channel(
-            bot,
-            chat_id,
-            t.get("output_path"),
-            filename=t.get("filename") or "track.mp3",
-            title=t.get("title"),
-            performer=t.get("artist"),
-            duration=t.get("duration"),
-            cover=t.get("cover"),
-        )
-        t["_last_send_status"] = status
-        if status == "sent":
-            sent_n += 1
-        elif status == "unknown":
-            unknown_n += 1
-        else:
-            failed_n += 1
-        if i + 1 < len(ordered):
-            await asyncio.sleep(0.35)
+    if not ordered:
+        return 0, 0, 0
+
+    groups = split_into_groups(ordered)
+    for gi, group in enumerate(groups):
+        # Prefer real media group when all files exist on disk
+        media = []
+        open_handles = []
+        try:
+            for t in group:
+                path = t.get("output_path")
+                if not path or not os.path.isfile(path):
+                    raise FileNotFoundError(path or "missing")
+                f = open(path, "rb")
+                open_handles.append(f)
+                media.append(
+                    InputMediaAudio(
+                        media=f,
+                        filename=t.get("filename") or "track.mp3",
+                        title=t.get("title") or None,
+                        performer=t.get("artist") or None,
+                        duration=t.get("duration"),
+                    )
+                )
+            await bot.send_media_group(chat_id=chat_id, media=media)
+            for t in group:
+                t["_last_send_status"] = "sent"
+                sent_n += 1
+        except (TimedOut, NetworkError) as e:
+            print("AF media_group network/timeout:", repr(e))
+            for t in group:
+                t["_last_send_status"] = "unknown"
+                unknown_n += 1
+        except Exception as e:
+            print("AF media_group error, falling back to sequential:", repr(e))
+            for t in group:
+                status, detail = await send_processed_to_channel(
+                    bot,
+                    chat_id,
+                    t.get("output_path"),
+                    filename=t.get("filename") or "track.mp3",
+                    title=t.get("title"),
+                    performer=t.get("artist"),
+                    duration=t.get("duration"),
+                    cover=t.get("cover"),
+                )
+                t["_last_send_status"] = status
+                if status == "sent":
+                    sent_n += 1
+                elif status == "unknown":
+                    unknown_n += 1
+                else:
+                    failed_n += 1
+                await asyncio.sleep(0.25)
+        finally:
+            for f in open_handles:
+                try:
+                    f.close()
+                except Exception:
+                    pass
+        if gi + 1 < len(groups):
+            await asyncio.sleep(0.5)
     return sent_n, failed_n, unknown_n
 
 
@@ -7830,6 +8443,8 @@ def main():
     app.add_handler(CommandHandler("tag", tag_command))
     app.add_handler(CommandHandler("album", album_command))
     app.add_handler(CommandHandler("version", version_command))
+    app.add_handler(CommandHandler("M9", m9_command))
+    app.add_handler(CommandHandler("m9", m9_command))
     app.add_handler(CommandHandler("admin", admin_command))
     app.add_handler(CommandHandler("unreleasedcover", unreleased_cover_command))
     app.add_handler(CommandHandler("setchannel", setchannel_command))

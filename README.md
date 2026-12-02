@@ -1,3 +1,21 @@
+# Music Tag Bot v9.0.0
+
+## v9.0.0 — Global menus, Archive Album foundation, smart Auto Forward, Statistics
+
+- Global temporary menu/message lifecycle improvements
+- Archive Roulette: 3-option post-spin menu; backup only after real status changes; direct transfer to archived
+- Archive Album Mode entry from Roulette with artist prefill
+- Auto Forward: real media groups with 4–10 track grouping algorithm
+- Convert Artist (album-wide exact token replace)
+- Statistics panel + Export/Import + full data backup
+- Secret command `/M9`
+- Select All / Deselect All in group edit
+- Album Tools labels normalized
+
+See `CHANGELOG_v9.0.0.md` and `TEST_REPORT_v9.0.0.md`.
+
+---
+
 # Music Tag Bot v8.3.2
 
 ## v8.3.2 — Persian Roulette UI and cleaner navigation

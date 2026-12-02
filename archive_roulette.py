@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 SCHEMA_VERSION = 1
-APP_VERSION = "8.3.2"
+APP_VERSION = "9.0.0"
 STATUSES = {"active", "removed", "archived"}
 
 class RouletteError(ValueError):
@@ -87,11 +87,15 @@ class ArchiveRouletteStore:
             if key in seen_names:
                 raise RouletteError("نام آرتیست تکراری در فایل وجود دارد.")
             seen_ids.add(aid); seen_names.add(key)
-            normalized.append({
+            entry = {
                 "id": aid, "name": name, "status": status,
                 "added_at": int(item.get("added_at") or time.time()),
                 "updated_at": int(item.get("updated_at") or time.time()),
-            })
+            }
+            sh = item.get("status_history")
+            if isinstance(sh, list):
+                entry["status_history"] = sh[-50:]
+            normalized.append(entry)
         for row in history:
             if not isinstance(row, dict) or not str(row.get("artist_id", "")):
                 raise RouletteError("یکی از رکوردهای تاریخچه نامعتبر است.")
@@ -148,14 +152,25 @@ class ArchiveRouletteStore:
         return added[0]
 
     def set_status(self, user_id: int, artist_id: str, status: str) -> dict[str, Any]:
+        """Transfer artist to a new status while preserving stable id and history.
+
+        Supports direct active/removed -> archived without delete+re-add.
+        """
         if status not in STATUSES:
             raise RouletteError("وضعیت درخواستی معتبر نیست.")
         data = self.load(user_id)
         item = next((a for a in data["artists"] if a["id"] == artist_id), None)
         if not item:
             raise RouletteError("آرتیست پیدا نشد.")
+        old_status = item.get("status")
+        if old_status == status:
+            return item
+        now = int(time.time())
+        history = item.setdefault("status_history", [])
+        history.append({"from": old_status, "to": status, "at": now})
+        item["status_history"] = history[-50:]
         item["status"] = status
-        item["updated_at"] = int(time.time())
+        item["updated_at"] = now
         self.save(user_id, data)
         return item
 
