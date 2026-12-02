@@ -1,26 +1,28 @@
-# TEST REPORT — Music Tag Bot v8.3.3
+# TEST REPORT — Music Tag Bot v8.3.3 (revision 2)
 
 ## Checks executed
 
-- Python syntax compilation for all 39 Python files — PASS.
+- Python syntax compilation for all Python files — PASS.
 - Focused v8.3.3 static regression checks — 8/8 PASS.
 - Archive Roulette unit tests — 11/11 PASS.
 - Existing smoke tests — PASS.
+- Recent regression suites `tests_v812.py`, `tests_v820.py`, and `tests_v821.py` — PASS.
 - Original ZIP inventory preservation — PASS: all 68 files from v8.3.2 are present.
-- Final ZIP integrity check — to be performed after packaging.
+- ZIP integrity — PASS.
+- Source scan for accidental double-escaped newline tokens (`\\\\n`) in `bot.py` — none found.
 
-## Scope of the v8.3.3 static checks
+## Corrected behavior covered by focused checks
 
-The focused checks verify the presence and ordering of the new editor actions, Save button placement, Album Mode wizard callbacks, group-edit field handling, Select All / Deselect All controls, Back to Album on saved album output, and preservation of the Album Summary on cancel.
-
-These are source-level checks. They do not simulate Telegram callback delivery or confirm the visual behavior in a live chat.
+- Field-action keyboard callbacks match the v8.3.2 menu: Edit, Delete, Copy to Clipboard, Cancel.
+- Save follows Unreleased Track; in Album Mode, Back to Album is the final button.
+- Album wizard callbacks, group-edit callbacks, Select All / Deselect All, saved-output Back to Album, and Album Summary preservation are checked at source level.
 
 ## Not executed
 
 - Live Telegram end-to-end testing was not possible because no real `BOT_TOKEN` or running bot instance was supplied.
-- The current Python environment does not have `python-telegram-bot` installed, so importing and running the full bot process was not tested. The dependency remains declared in `requirements.txt`.
-- The complete historical test collection was not run; the focused v8.3.3, Roulette, smoke, and syntax checks above were run instead.
+- The current Python environment does not have `python-telegram-bot` installed, so importing and running the full bot process was not tested.
+- Some historical test files target earlier fixed version strings and are not valid regression tests for v8.3.3; they were not counted as passing.
 
 ## Important verification note
 
-Before treating v8.3.3 as production-stable, test the actual Telegram paths for Album Mode setup, field Add / Cancel / Delete, Apply to All, Group Edit, Album Tools, Remove Artist, Save → Back to Album, and Album Summary cancel/back. The static checks cannot replace this live interaction test.
+These checks confirm syntax and selected source-level behavior, not the visual behavior of every Telegram callback. Test the actual Album Mode paths in a separate bot instance before replacing the stable v8.3.2 deployment.

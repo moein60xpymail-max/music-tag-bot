@@ -18,11 +18,12 @@ class Version833StaticChecks(unittest.TestCase):
     def test_editor_button_order(self):
         body = section("def main_editor_keyboard", "def field_action_keyboard")
         self.assertLess(body.index('Unreleased Track'), body.index('callback_data="action:save"'))
-        self.assertLess(body.index('callback_data="album:back"'), body.index('callback_data="action:save"'))
+        self.assertLess(body.index('callback_data="action:save"'), body.index('callback_data="album:back"'))
 
     def test_field_action_menu(self):
         body = section("def field_action_keyboard", "def confirm_remove_keyboard")
-        self.assertIn('callback_data=f"add:{field}"', body)
+        self.assertIn('callback_data=f"edit:{field}"', body)
+        self.assertIn('callback_data=f"copy:{field}"', body)
         self.assertIn('callback_data="action:cancel_field"', body)
         self.assertIn('callback_data=f"delete:{field}"', body)
 

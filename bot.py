@@ -1212,19 +1212,28 @@ def main_editor_keyboard(is_album: bool = False) -> InlineKeyboardMarkup:
             ),
         ],
         [InlineKeyboardButton("🏷️ Unreleased Track", callback_data="action:unreleased")],
+        [InlineKeyboardButton("📩 Save", callback_data="action:save")],
     ]
     if is_album:
         buttons.append([InlineKeyboardButton("🔙 Back to Album", callback_data="album:back")])
-    buttons.append([InlineKeyboardButton("📩 Save", callback_data="action:save")])
     return InlineKeyboardMarkup(buttons)
 
 
 def field_action_keyboard(field: str) -> InlineKeyboardMarkup:
-    rows = [[InlineKeyboardButton("➕ Add / Edit", callback_data=f"add:{field}")]]
-    rows.append([InlineKeyboardButton("❌ Cancel", callback_data="action:cancel_field")])
-    if field != "filename":
-        rows.append([InlineKeyboardButton("🗑 Delete", callback_data=f"delete:{field}")])
-    return InlineKeyboardMarkup(rows)
+    return InlineKeyboardMarkup(
+        [
+            [
+                InlineKeyboardButton("✏️ Edit", callback_data=f"edit:{field}"),
+                InlineKeyboardButton("🗑️ Delete", callback_data=f"delete:{field}"),
+            ],
+            [
+                InlineKeyboardButton(
+                    "📋 Copy to Clipboard", callback_data=f"copy:{field}"
+                ),
+                InlineKeyboardButton("❌ Cancel", callback_data="action:cancel_field"),
+            ],
+        ]
+    )
 
 
 def confirm_remove_keyboard() -> InlineKeyboardMarkup:
@@ -1801,10 +1810,10 @@ async def album_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     sent = await send_temporary_prompt(
         update.message, context,
-        "💿 **Album Mode**\\n\\n"
-        "اول نام هنرمند(های) اصلی آلبوم را بفرست.\\n"
-        "اگر چند نفر هستند، هر نام را در یک خط جداگانه بنویس (مثل فشردن Shift+Enter).\\n"
-        "مثال:\\n`Yas`\\n`Amir Tataloo`",
+        "💿 **Album Mode**\n\n"
+        "اول نام هنرمند(های) اصلی آلبوم را بفرست.\n"
+        "اگر چند نفر هستند، هر نام را در یک خط جداگانه بنویس (مثل فشردن Shift+Enter).\n"
+        "مثال:\n`Yas`\n`Amir Tataloo`",
         parse_mode=ParseMode.MARKDOWN,
         reply_markup=album_exit_keyboard(),
     )
@@ -2819,8 +2828,8 @@ async def receive_audio(update: Update, context: ContextTypes.DEFAULT_TYPE):
             active = sum(a["status"] == "active" for a in pending["artists"])
             await roulette_edit_saved_prompt(
                 context, context.user_data,
-                f"📥 بکاپ معتبر است.\\n\\nآرتیست‌ها: {count}\\nفعال: {active}\\n"
-                f"تاریخچهٔ انتخاب: {len(pending['history'])}\\nنسخهٔ بکاپ: {payload.get('app_version','نامشخص')}\\n\\n"
+                f"📥 بکاپ معتبر است.\n\nآرتیست‌ها: {count}\nفعال: {active}\n"
+                f"تاریخچهٔ انتخاب: {len(pending['history'])}\nنسخهٔ بکاپ: {payload.get('app_version','نامشخص')}\n\n"
                 "با تأیید، اطلاعات فعلی گردونه جایگزین می‌شوند.",
                 InlineKeyboardMarkup([
                     [InlineKeyboardButton("✅ تأیید و بازیابی", callback_data="arou:restore_confirm")],
@@ -4006,7 +4015,7 @@ async def receive_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context.user_data["waiting"] = None
         await send_temporary_prompt(
             update.message, context,
-            "هنرمندان اصلی آلبوم:\\n" + "\\n".join(f"• {x}" for x in artists) + "\\n\\nتأیید کن یا اصلاحشان کن.",
+            "هنرمندان اصلی آلبوم:\n" + "\n".join(f"• {x}" for x in artists) + "\n\nتأیید کن یا اصلاحشان کن.",
             reply_markup=InlineKeyboardMarkup([
                 [InlineKeyboardButton("✅ تأیید آرتیست‌ها", callback_data="albumwizard:artists_ok")],
                 [InlineKeyboardButton("✏️ اصلاح آرتیست‌ها", callback_data="albumwizard:artists_back")],
@@ -4024,7 +4033,7 @@ async def receive_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context.user_data["waiting"] = None
         await send_temporary_prompt(
             update.message, context,
-            f"نام آلبوم: {album_name}\\n\\nتأیید کن یا برای اصلاح به مرحله آرتیست برگرد.",
+            f"نام آلبوم: {album_name}\n\nتأیید کن یا برای اصلاح به مرحله آرتیست برگرد.",
             reply_markup=InlineKeyboardMarkup([
                 [InlineKeyboardButton("✅ تأیید نام آلبوم", callback_data="albumwizard:name_ok")],
                 [InlineKeyboardButton("🔙 بازگشت به آرتیست‌ها", callback_data="albumwizard:name_back")],
@@ -5897,7 +5906,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             context.user_data["album_folder"] = folder
         await safe_delete_message(query.message)
         await query.message.chat.send_message(
-            f"✅ نام آلبوم: {album_name}\\n\\n🎵 حالا فایل‌های MP3 آلبوم را بفرست.\\nپس از پایان، دکمه Finish Uploading را بزن.",
+            f"✅ نام آلبوم: {album_name}\n\n🎵 حالا فایل‌های MP3 آلبوم را بفرست.\nپس از پایان، دکمه Finish Uploading را بزن.",
             reply_markup=album_uploading_keyboard(),
         )
         return
@@ -6670,36 +6679,28 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             current = get_tags(path).get(field, "—")
         current_disp = "ندارد" if current in (None, "", "—") else current
         sent = await query.message.chat.send_message(
-            f"✏️ **{FIELDS.get(field, field)}**\\nمقدار فعلی: `{escape_md(current_disp)}`\\n\\nعملیات موردنظر را انتخاب کن:",
+            f"✏️ **{FIELDS.get(field, field)}**\nمقدار فعلی: `{escape_md(current_disp)}`\n\nعملیات موردنظر را انتخاب کن:",
             reply_markup=field_action_keyboard(field),
             parse_mode=ParseMode.MARKDOWN,
         )
         nav_push(context, f"field_menu:{field}", sent.message_id, parent="editor")
         return
 
-    if data.startswith("add:"):
-        field = data.split(":", 1)[1]
-        context.user_data["waiting"] = field
-        context.user_data["waiting_mode"] = "field_edit"
-        await safe_delete_message(query.message)
-        sent = await send_temporary_chat_prompt(
-            query.message.chat, context,
-            f"مقدار جدید **{FIELDS.get(field, field)}** را بفرست:",
-            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("❌ Cancel", callback_data="action:cancel_field")]]),
-            parse_mode=ParseMode.MARKDOWN,
-        )
-        nav_push(context, f"field:{field}", sent.message_id, parent="editor")
-        return
-
     if data.startswith("edit:"):
         field = data.split(":", 1)[1]
         context.user_data["waiting"] = field
+        context.user_data["waiting_mode"] = "field_edit"
         try:
             await query.message.delete()
         except TelegramError:
             pass
-        await send_temporary_chat_prompt(query.message.chat, context,
-            f"مقدار جدید **{FIELDS.get(field, field)}** را بفرست:"
+        await send_temporary_chat_prompt(
+            query.message.chat, context,
+            f"مقدار جدید **{FIELDS.get(field, field)}** را بفرست:",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("❌ Cancel", callback_data="action:cancel_field")]
+            ]),
+            parse_mode=ParseMode.MARKDOWN,
         )
         return
 
