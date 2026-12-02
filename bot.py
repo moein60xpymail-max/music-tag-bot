@@ -238,18 +238,15 @@ ADMIN_IDS = _parse_admin_ids(os.getenv("ADMIN_IDS", ""))
 MAX_SIZE = 20 * 1024 * 1024
 DATA_DIR = Path(os.getenv("DATA_DIR", "data"))
 DEFAULTS_FILE = DATA_DIR / "user_defaults.json"
-VERSION = "v8.3.3"
+VERSION = "v8.3.4"
 VERSION_CHANGES = [
-    "اصلاح مرحله‌ای ورود آرتیست‌ها و نام آلبوم با تأیید و امکان بازگشت",
-    "یکپارچه‌سازی پیام‌های موقت منوی ویرایش و حذف پیام پس از ثبت مقدار جدید",
-    "افزودن منوی Add / Cancel / Delete برای فیلدهای ویرایش آهنگ",
-    "قرارگیری Unreleased Track بالای Save و Save به‌عنوان آخرین دکمه",
-    "افزودن Back to Album به ویرایش ترک و خروجی ذخیره‌شده در Album Mode",
-    "رفع اشکال Apply to All و Group Edit و جلوگیری از درخواست دوباره نام فیلد",
-    "افزودن انتخاب همه و لغو انتخاب همه در Group Edit",
-    "اصلاح پاک‌سازی پیام‌ها و مسیرهای بازگشت در Album Tools",
-    "افزودن انتخاب دکمه‌ای فیلدها در Copy Tags و امکان تلاش مجدد در Remove Artist",
-    "حفظ پیام Album Summary هنگام لغو ویرایش یا بازگشت به آلبوم",
+    "بازطراحی کیبورد ویرایش فیلد: Copy|Delete / Add|Replace / Cancel برای فیلد دارای مقدار",
+    "نمایش فقط Replace و Cancel وقتی فیلد خالی است",
+    "ساده‌سازی پیام نمایش فیلد به شکل ایموجی + نام انگلیسی + مقدار یا ❌",
+    "ساختار اختصاصی Filename فقط با Copy، Delete و Cancel",
+    "هشدار پاپ‌آپ (show_alert) هنگام نبود Default Tag برای Add/Replace",
+    "پاک‌سازی منظم پیام‌های منوی قبلی هنگام جابه‌جایی و پس از عملیات",
+    "اعمال یکسان منطق جدید در Single، Archive و Album Mode",
 ]
 UNRELEASED_COVER_FILE = DATA_DIR / "unreleased_track_cover.jpg"
 ADMIN_REGISTRY_FILE = DATA_DIR / "admin_registry.json"
@@ -1219,18 +1216,85 @@ def main_editor_keyboard(is_album: bool = False) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(buttons)
 
 
+# Emoji used in the simplified per-field edit prompt
+FIELD_EMOJI = {
+    "filename": "📁",
+    "title": "🎼",
+    "artist": "🎤",
+    "album": "💿",
+    "year": "📅",
+    "track": "🔢",
+    "genre": "🎵",
+    "lyrics": "✍️",
+    "comment": "📝",
+    "albumartist": "👥",
+    "composer": "👨‍🎤",
+    "disc": "💿",
+    "publisher": "🏢",
+}
+
+FIELD_DISPLAY_NAME = {
+    "filename": "File Name",
+    "title": "Title",
+    "artist": "Artist",
+    "album": "Album",
+    "year": "Year",
+    "track": "Track Number",
+    "genre": "Genre",
+    "lyrics": "Lyrics",
+    "comment": "Comment",
+    "albumartist": "Album Artist",
+    "composer": "Composer",
+    "disc": "Disc Number",
+    "publisher": "Publisher",
+}
+
+
+def _field_is_empty(value) -> bool:
+    """True when the tag/filename has no meaningful content."""
+    if value is None:
+        return True
+    text = str(value).strip()
+    return text in ("", "—", "ندارد")
+
+
 def field_action_keyboard(field: str, current_value: str = "") -> InlineKeyboardMarkup:
-    """Five direct actions for a selected tag field; Copy is native one-tap copy."""
+    """
+    Field action keyboard:
+    - Filename: Copy | Delete  /  Cancel
+    - Non-empty tag: Copy | Delete  /  Add | Replace  /  Cancel
+    - Empty tag: Replace  /  Cancel
+    Copy uses native Telegram copy_text (max 256 chars).
+    """
+    if field == "filename":
+        copy_payload = str(current_value or "")[:256]
+        return InlineKeyboardMarkup([
+            [
+                InlineKeyboardButton("📋 Copy", copy_text=CopyTextButton(text=copy_payload or "—")),
+                InlineKeyboardButton("🗑️ Delete", callback_data=f"delete:{field}"),
+            ],
+            [InlineKeyboardButton("❌ Cancel", callback_data="action:cancel_field")],
+        ])
+
+    has_value = not _field_is_empty(current_value)
+    if has_value:
+        copy_payload = str(current_value)[:256]
+        return InlineKeyboardMarkup([
+            [
+                InlineKeyboardButton("📋 Copy", copy_text=CopyTextButton(text=copy_payload)),
+                InlineKeyboardButton("🗑️ Delete", callback_data=f"delete:{field}"),
+            ],
+            [
+                InlineKeyboardButton("➕ Add", callback_data=f"add:{field}"),
+                InlineKeyboardButton("♻️ Replace", callback_data=f"replace:{field}"),
+            ],
+            [InlineKeyboardButton("❌ Cancel", callback_data="action:cancel_field")],
+        ])
+
+    # Empty field: only Replace + Cancel
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("🗑️ Delete", callback_data=f"delete:{field}")],
-        [
-            InlineKeyboardButton("📋 Copy (max 256 chars)", copy_text=CopyTextButton(text=str(current_value or "—")[:256])),
-            InlineKeyboardButton("❌ Cancel", callback_data="action:cancel_field"),
-        ],
-        [
-            InlineKeyboardButton("➕ Add", callback_data=f"add:{field}"),
-            InlineKeyboardButton("♻️ Replace", callback_data=f"replace:{field}"),
-        ],
+        [InlineKeyboardButton("♻️ Replace", callback_data=f"replace:{field}")],
+        [InlineKeyboardButton("❌ Cancel", callback_data="action:cancel_field")],
     ])
 
 
@@ -4074,12 +4138,15 @@ async def receive_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # ==================== دکمه‌های اینلاین ====================
 async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
-    # Acknowledge before any potentially slow operation.
-    try:
-        await query.answer()
-    except TelegramError as callback_error:
-        print("Callback acknowledgement warning:", repr(callback_error))
-    data = query.data
+    data = query.data or ""
+    # Defer answer for handlers that may need show_alert (add/replace/delete).
+    # Telegram allows only one answerCallbackQuery per callback.
+    needs_deferred_answer = isinstance(data, str) and data.startswith(("add:", "replace:", "delete:"))
+    if not needs_deferred_answer:
+        try:
+            await query.answer()
+        except TelegramError as callback_error:
+            print("Callback acknowledgement warning:", repr(callback_error))
     path = context.user_data.get("path")
 
     # ---------- Archive Roulette (v8.3.2) ----------
@@ -6671,24 +6738,30 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await query.message.reply_text("اول یک آهنگ بفرست.")
             return
         await safe_delete_message(query.message)
-        current = context.user_data.get("filename", "—") if field == "filename" else get_tags(path).get(field, "—")
-        current_disp = "ندارد" if current in (None, "", "—") else str(current)
+        # Read real value from file (or session filename) — do not rely only on DB keys
+        if field == "filename":
+            current = context.user_data.get("filename", "") or ""
+        else:
+            current = get_tags(path).get(field, "")
+        is_empty = _field_is_empty(current)
+        display_value = "❌" if is_empty else str(current)
+        emoji = FIELD_EMOJI.get(field, "🏷️")
+        name = FIELD_DISPLAY_NAME.get(field, FIELDS.get(field, field))
+        # Minimal prompt: "🎵 Genre: Rap" or "🎵 Genre: ❌"
+        prompt = f"{emoji} {name}: {display_value}"
         context.user_data["waiting"] = field
         context.user_data["waiting_mode"] = "field_edit"
         await send_temporary_chat_prompt(
             query.message.chat, context,
-            f"✏️ **{FIELDS.get(field, field)}**\nمقدار فعلی: `{escape_md(current_disp)}`"
-            + ("\n\n⚠️ کپی مستقیم تلگرام حداکثر ۲۵۶ نویسه را کپی می‌کند." if len(str(current_disp)) > 256 else "")
-            + "\n\nمقدار جدید را بفرست:",
-            reply_markup=field_action_keyboard(field, "" if current_disp == "ندارد" else current_disp),
-            parse_mode=ParseMode.MARKDOWN,
+            prompt,
+            reply_markup=field_action_keyboard(field, "" if is_empty else str(current)),
         )
         return
 
     if data.startswith(("add:", "replace:")):
         action, field = data.split(":", 1)
         if field == "filename" or field not in MT_KEYS:
-            await query.answer("برای این فیلد تگ پیش‌فرضی قابل اعمال نیست.", show_alert=True)
+            await query.answer("برای این فیلد تگ پیش‌فرضی تعریف نشده است!", show_alert=True)
             return
         if not path or not os.path.isfile(path):
             await query.answer("فایل آهنگ در دسترس نیست.", show_alert=True)
@@ -6698,32 +6771,49 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         defaults = defaults_all.get(defaults_mode, {})
         default_value = str(defaults.get(field, "") or "").strip()
         if not default_value or _default_mode(defaults, field) != "apply":
-            await query.answer("برای این فیلد مقدار پیش‌فرض فعالی تنظیم نشده است.", show_alert=True)
+            # Standard Telegram alert popup with OK — do not change file or menu
+            await query.answer(
+                "امکان انجام این عملیات وجود ندارد؛ مقدار Default Tag برای این فیلد تنظیم نشده است.",
+                show_alert=True,
+            )
             return
         if action == "replace":
             new_value = default_value
         else:
+            # Add only when field already has content; still safe if somehow empty
             current_value = get_tags(path).get(field, "")
             current_value = "" if current_value in (None, "—") else str(current_value).strip()
             new_value = f"{current_value}\n\n{default_value}" if current_value else default_value
         try:
+            await query.answer()  # success path acknowledgement
             await safe_delete_message(query.message)
             context.user_data["waiting"] = None
             context.user_data["waiting_mode"] = None
             set_tag(path, field, new_value)
             await show_editor(update, context, is_album=context.user_data.get("editing_album_track", False))
         except Exception as exc:
+            try:
+                await query.answer()
+            except TelegramError:
+                pass
             await query.message.chat.send_message(f"اعمال مقدار پیش‌فرض انجام نشد: {exc}")
         return
 
     if data.startswith("delete:"):
         field = data.split(":", 1)[1]
         if field == "filename":
+            # Keep previous safe behavior: do not delete the audio file; only clear session name if possible
             await query.answer("نام فایل را نمی‌توان حذف کرد.", show_alert=True)
             return
+        try:
+            await query.answer()
+        except TelegramError:
+            pass
         await safe_delete_message(query.message)
         if path and os.path.exists(path):
             delete_tag(path, field)
+            context.user_data["waiting"] = None
+            context.user_data["waiting_mode"] = None
             await show_editor(
                 update,
                 context,
