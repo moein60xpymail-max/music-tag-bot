@@ -26,3 +26,16 @@
 ## Important verification note
 
 These checks confirm syntax and selected source-level behavior, not the visual behavior of every Telegram callback. Test the actual Album Mode paths in a separate bot instance before replacing the stable v8.3.2 deployment.
+
+## Revision 3 — Field editor behavior
+
+- All Python files compile successfully.
+- Focused v8.3.3 tests include direct field editing, five field actions, native one-tap copy, and Add/Replace reading existing per-user defaults.
+- Add appends the configured value with a blank line; Replace overwrites the current value.
+- The default-tag configuration/import/export code was not modified.
+- Full Telegram runtime import and live callback testing remain unverified in this environment because `python-telegram-bot` is not installed and no BOT_TOKEN was supplied.
+
+- Final regression run: 42 tests across `tests_v833.py`, `test_archive_roulette.py`, `tests_smoke.py`, `tests_v812.py`, `tests_v820.py`, and `tests_v821.py` — PASS.
+- All Python source files compile — PASS.
+- ZIP integrity and preservation of all 71 input-package files — PASS.
+- Telegram Bot API `copy_text` has a 256-character limit; the button label makes this limitation explicit, and the copied value is capped at 256 characters.

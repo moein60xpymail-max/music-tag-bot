@@ -1219,21 +1219,19 @@ def main_editor_keyboard(is_album: bool = False) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(buttons)
 
 
-def field_action_keyboard(field: str) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(
+def field_action_keyboard(field: str, current_value: str = "") -> InlineKeyboardMarkup:
+    """Five direct actions for a selected tag field; Copy is native one-tap copy."""
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("🗑️ Delete", callback_data=f"delete:{field}")],
         [
-            [
-                InlineKeyboardButton("✏️ Edit", callback_data=f"edit:{field}"),
-                InlineKeyboardButton("🗑️ Delete", callback_data=f"delete:{field}"),
-            ],
-            [
-                InlineKeyboardButton(
-                    "📋 Copy to Clipboard", callback_data=f"copy:{field}"
-                ),
-                InlineKeyboardButton("❌ Cancel", callback_data="action:cancel_field"),
-            ],
-        ]
-    )
+            InlineKeyboardButton("📋 Copy (max 256 chars)", copy_text=CopyTextButton(text=str(current_value or "—")[:256])),
+            InlineKeyboardButton("❌ Cancel", callback_data="action:cancel_field"),
+        ],
+        [
+            InlineKeyboardButton("➕ Add", callback_data=f"add:{field}"),
+            InlineKeyboardButton("♻️ Replace", callback_data=f"replace:{field}"),
+        ],
+    ])
 
 
 def confirm_remove_keyboard() -> InlineKeyboardMarkup:
@@ -6673,35 +6671,49 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await query.message.reply_text("اول یک آهنگ بفرست.")
             return
         await safe_delete_message(query.message)
-        if field == "filename":
-            current = context.user_data.get("filename", "—")
-        else:
-            current = get_tags(path).get(field, "—")
-        current_disp = "ندارد" if current in (None, "", "—") else current
-        sent = await query.message.chat.send_message(
-            f"✏️ **{FIELDS.get(field, field)}**\nمقدار فعلی: `{escape_md(current_disp)}`\n\nعملیات موردنظر را انتخاب کن:",
-            reply_markup=field_action_keyboard(field),
-            parse_mode=ParseMode.MARKDOWN,
-        )
-        nav_push(context, f"field_menu:{field}", sent.message_id, parent="editor")
-        return
-
-    if data.startswith("edit:"):
-        field = data.split(":", 1)[1]
+        current = context.user_data.get("filename", "—") if field == "filename" else get_tags(path).get(field, "—")
+        current_disp = "ندارد" if current in (None, "", "—") else str(current)
         context.user_data["waiting"] = field
         context.user_data["waiting_mode"] = "field_edit"
-        try:
-            await query.message.delete()
-        except TelegramError:
-            pass
         await send_temporary_chat_prompt(
             query.message.chat, context,
-            f"مقدار جدید **{FIELDS.get(field, field)}** را بفرست:",
-            reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton("❌ Cancel", callback_data="action:cancel_field")]
-            ]),
+            f"✏️ **{FIELDS.get(field, field)}**\nمقدار فعلی: `{escape_md(current_disp)}`"
+            + ("\n\n⚠️ کپی مستقیم تلگرام حداکثر ۲۵۶ نویسه را کپی می‌کند." if len(str(current_disp)) > 256 else "")
+            + "\n\nمقدار جدید را بفرست:",
+            reply_markup=field_action_keyboard(field, "" if current_disp == "ندارد" else current_disp),
             parse_mode=ParseMode.MARKDOWN,
         )
+        return
+
+    if data.startswith(("add:", "replace:")):
+        action, field = data.split(":", 1)
+        if field == "filename" or field not in MT_KEYS:
+            await query.answer("برای این فیلد تگ پیش‌فرضی قابل اعمال نیست.", show_alert=True)
+            return
+        if not path or not os.path.isfile(path):
+            await query.answer("فایل آهنگ در دسترس نیست.", show_alert=True)
+            return
+        defaults_all = get_user_defaults(query.from_user.id)
+        defaults_mode = "album" if context.user_data.get("editing_album_track", False) else "single"
+        defaults = defaults_all.get(defaults_mode, {})
+        default_value = str(defaults.get(field, "") or "").strip()
+        if not default_value or _default_mode(defaults, field) != "apply":
+            await query.answer("برای این فیلد مقدار پیش‌فرض فعالی تنظیم نشده است.", show_alert=True)
+            return
+        if action == "replace":
+            new_value = default_value
+        else:
+            current_value = get_tags(path).get(field, "")
+            current_value = "" if current_value in (None, "—") else str(current_value).strip()
+            new_value = f"{current_value}\n\n{default_value}" if current_value else default_value
+        try:
+            await safe_delete_message(query.message)
+            context.user_data["waiting"] = None
+            context.user_data["waiting_mode"] = None
+            set_tag(path, field, new_value)
+            await show_editor(update, context, is_album=context.user_data.get("editing_album_track", False))
+        except Exception as exc:
+            await query.message.chat.send_message(f"اعمال مقدار پیش‌فرض انجام نشد: {exc}")
         return
 
     if data.startswith("delete:"):
@@ -6720,17 +6732,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     if data.startswith("copy:"):
-        field = data.split(":", 1)[1]
-        if field == "filename":
-            val = context.user_data.get("filename", "")
-        else:
-            val = get_tags(path).get(field, "") if path else ""
-        if val and val != "—":
-            await query.message.reply_text(
-                f"📋 مقدار فعلی (کپی کن):\n`{escape_md(val)}`", parse_mode=ParseMode.MARKDOWN
-            )
-        else:
-            await query.message.reply_text("این فیلد خالی است.")
+        await query.answer("از دکمهٔ کپی مستقیم استفاده کن.", show_alert=True)
         return
 
     if data == "action:cancel_field":
