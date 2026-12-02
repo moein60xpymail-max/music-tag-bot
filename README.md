@@ -1,22 +1,17 @@
-# Music Tag Bot v9.0.0
+# Music Tag Bot v8.3.3
 
-## v9.0.0 — Global menus, Archive Album foundation, smart Auto Forward, Statistics
+## v8.3.3 — Album Mode navigation and editing fixes
 
-- Global temporary menu/message lifecycle improvements
-- Archive Roulette: 3-option post-spin menu; backup only after real status changes; direct transfer to archived
-- Archive Album Mode entry from Roulette with artist prefill
-- Auto Forward: real media groups with 4–10 track grouping algorithm
-- Convert Artist (album-wide exact token replace)
-- Statistics panel + Export/Import + full data backup
-- Secret command `/M9`
-- Select All / Deselect All in group edit
-- Album Tools labels normalized
-
-See `CHANGELOG_v9.0.0.md` and `TEST_REPORT_v9.0.0.md`.
-
----
-
-# Music Tag Bot v8.3.2
+- Album artist and album name setup now uses a staged confirmation flow; multiple artists can be entered one per line, and the user can go back to revise them.
+- Editor fields now open an Add / Cancel / Delete action menu. Adding a value removes the temporary prompt before reopening the editor.
+- Album track selection opens the selected track editor without leaving the previous picker menu behind.
+- Saved album-track output includes **Back to Album** while preserving the sent audio/document message.
+- **Save** is the final editor-menu button, with **Unreleased Track** immediately above it.
+- Apply to All and Group Edit now use the field selected from the inline keyboard directly; the user is not asked to type the field name a second time.
+- Group Edit includes Select All and Deselect All.
+- Album Tools and Remove Artist flows use cleaner message transitions and provide return paths.
+- Copy Tags uses an inline field picker instead of requiring comma-separated field names.
+- Cancelling Album Summary editing returns to the still-visible original summary.
 
 ## v8.3.2 — Persian Roulette UI and cleaner navigation
 
@@ -28,7 +23,7 @@ See `CHANGELOG_v9.0.0.md` and `TEST_REPORT_v9.0.0.md`.
 - Spin animation is longer, shows artist names with an ease-out rhythm, and ends on the exact artist already committed to the spin result.
 - Existing JSON automatic/manual backup and restore behavior is preserved.
 
-See `CHANGELOG_v8.3.2.md` and `TEST_REPORT_v8.3.2.md`.
+See `CHANGELOG_v8.3.3.md` and `TEST_REPORT_v8.3.3.md`.
 
 
 ## v8.3.0 — Archive Roulette + JSON Backup/Restore
