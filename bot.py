@@ -50,7 +50,7 @@ from telegram.ext import (
     ApplicationHandlerStop,
 )
 from telegram.constants import ParseMode
-from telegram.error import BadRequest, TimedOut, NetworkError, TelegramError
+from telegram.error import BadRequest, TimedOut, NetworkError, TelegramError, RetryAfter
 from telegram.request import HTTPXRequest
 
 from mutagen.mp3 import MP3
@@ -242,7 +242,7 @@ ADMIN_IDS = _parse_admin_ids(os.getenv("ADMIN_IDS", ""))
 MAX_SIZE = 20 * 1024 * 1024
 DATA_DIR = Path(os.getenv("DATA_DIR", "data"))
 DEFAULTS_FILE = DATA_DIR / "user_defaults.json"
-VERSION = "v8.3.8"
+VERSION = "v8.3.9"
 VERSION_CHANGES = [
     "افزودن دکمه‌های Reset Source 1/2 Counter با انیمیشن و پاک‌سازی مستقل سوابق شمارش",
     "افزودن کانال Source جداگانه با دستور /addsource برای Media Group",
@@ -1132,7 +1132,7 @@ async def send_roulette_backup(chat_id, context, kind="auto"):
     bio.name = archive_roulette.backup_filename(kind)
     await context.bot.send_document(
         chat_id=chat_id, document=bio, filename=bio.name,
-        caption=("🤖 بکاپ خودکار گردونه پس از انتخاب آرتیست." if kind == "auto"
+        caption=("🤖 بکاپ خودکار گردونه پس از تعیین وضعیت آرتیست." if kind == "auto"
                  else "📦 بکاپ دستی گردونهٔ آرتیست‌ها"),
     )
 
@@ -3918,6 +3918,7 @@ async def receive_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if is_cancel:
             context.user_data["waiting"] = None
             context.user_data.pop("archive_roulette_add_pending", None)
+            context.user_data.pop("archive_roulette_move_pending", None)
             await roulette_delete_saved_screen(context, context.user_data)
             try: await update.message.delete()
             except TelegramError: pass
@@ -3943,15 +3944,32 @@ async def receive_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             skipped_before = int(context.user_data.pop("archive_roulette_add_skipped", 0) or 0)
             context.user_data["waiting"] = None
             try:
-                added, skipped = get_roulette_store().add_artists(uid, names, status=add_status)
+                roulette_store = get_roulette_store()
+                moved_ids = context.user_data.pop("archive_roulette_move_pending", [])
+                moved_items = []
+                for artist_id in moved_ids:
+                    try:
+                        moved_items.append(roulette_store.set_status(uid, artist_id, "archived"))
+                    except archive_roulette.RouletteError:
+                        pass
+                added, skipped = roulette_store.add_artists(uid, names, status=add_status) if names else ([], 0)
                 skipped += skipped_before
-                summary = f"✅ تعداد آرتیست‌های اضافه‌شده: {len(added)}"
+                summary = f"✅ آرتیست‌های جدید اضافه‌شده: {len(added)}"
+                if moved_items:
+                    summary += f"\n📦 انتقال‌یافته به آرشیوشده‌ها: {len(moved_items)}"
                 if skipped:
                     summary += f"\n⏭️ تکراری یا نامعتبر: {skipped}"
-                if added:
-                    summary += "\n\n" + "\n".join(f"• {item['name']}" for item in added[:35])
-                    if len(added) > 35:
-                        summary += f"\n• و {len(added)-35} آرتیست دیگر"
+                changed_items = moved_items + added
+                if changed_items:
+                    summary += "\n\n" + "\n".join(f"• {item['name']}" for item in changed_items[:35])
+                    if len(changed_items) > 35:
+                        summary += f"\n• و {len(changed_items)-35} آرتیست دیگر"
+                if moved_items or added:
+                    try:
+                        await send_roulette_backup(uid, context, "auto")
+                    except Exception as backup_exc:
+                        print("Archive Roulette auto-backup delivery failed:", repr(backup_exc))
+                        summary += "\n⚠️ بکاپ خودکار ارسال نشد؛ از بکاپ دستی استفاده کن."
             except archive_roulette.RouletteError as exc:
                 summary = f"❌ {exc}"
             await roulette_delete_saved_screen(context, context.user_data)
@@ -3975,17 +3993,24 @@ async def receive_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         try:
             raw_names = [" ".join(line.strip().split()) for line in text.splitlines() if line.strip()]
             current = get_roulette_store().load(uid)
-            existing = {a["name"].casefold() for a in current["artists"]}
-            staged, seen = [], set()
+            existing = {a["name"].casefold(): a for a in current["artists"]}
+            staged, seen, move_ids = [], set(), []
             skipped = 0
             for name in raw_names:
                 key = name.casefold()
-                if len(name) > 100 or key in existing or key in seen:
+                if len(name) > 100 or key in seen:
                     skipped += 1
                     continue
                 seen.add(key)
+                found = existing.get(key)
+                if found:
+                    if add_status == "archived" and found["status"] in {"active", "removed"}:
+                        move_ids.append(found["id"])
+                    else:
+                        skipped += 1
+                    continue
                 staged.append(name)
-            if not staged:
+            if not staged and not move_ids:
                 try: await update.message.delete()
                 except TelegramError: pass
                 await roulette_edit_saved_prompt(
@@ -3994,6 +4019,7 @@ async def receive_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 )
                 return
             context.user_data["archive_roulette_add_pending"] = staged
+            context.user_data["archive_roulette_move_pending"] = move_ids
             context.user_data["archive_roulette_add_skipped"] = skipped
             context.user_data["waiting"] = (
                 "archive_roulette_archived_add_confirm" if add_status == "archived"
@@ -4002,11 +4028,16 @@ async def receive_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             preview = "\n".join(f"• {name}" for name in staged[:35])
             if len(staged) > 35:
                 preview += f"\n• و {len(staged)-35} آرتیست دیگر"
-            body = f"🔎 آرتیست‌های آمادهٔ افزودن: {len(staged)}"
+            body = f"🔎 آرتیست‌های جدید آمادهٔ افزودن: {len(staged)}"
+            if move_ids:
+                moved_names = [a["name"] for a in current["artists"] if a["id"] in set(move_ids)]
+                body += f"\n📦 آرتیست‌های موجود برای انتقال به آرشیوشده‌ها: {len(move_ids)}"
+                if moved_names:
+                    body += "\n" + "\n".join(f"• {name}" for name in moved_names[:35])
             if skipped:
                 body += f"\n⏭️ نام تکراری یا نامعتبر: {skipped}"
             action_name = "افزودن به آرشیوشده‌ها" if add_status == "archived" else "افزودن آرتیست‌ها"
-            body += "\n\n" + preview + f"\n\nبرای ثبت فهرست، دکمهٔ «{action_name}» را بزن."
+            body += ("\n\n" + preview if preview else "") + f"\n\nبرای ثبت تغییرات، دکمهٔ «{action_name}» را بزن."
             await roulette_delete_saved_screen(context, context.user_data)
             try: await update.message.delete()
             except TelegramError: pass
@@ -4602,6 +4633,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             if data == "arou:archived_add_cancel":
                 context.user_data["waiting"] = None
                 context.user_data.pop("archive_roulette_add_pending", None)
+                context.user_data.pop("archive_roulette_move_pending", None)
                 current = store.load(uid)
                 items = [a for a in current["artists"] if a["status"] == "archived"]
                 await roulette_edit(query, f"🏁 آرشیوشده‌ها ({len(items)})", roulette_list_keyboard(items, "archived", 0))
@@ -4661,6 +4693,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             if data == "arou:add_cancel":
                 context.user_data["waiting"] = None
                 context.user_data.pop("archive_roulette_add_pending", None)
+                context.user_data.pop("archive_roulette_move_pending", None)
                 await roulette_delete_saved_screen(context, context.user_data)
                 await roulette_hide_add_keyboard(context, uid)
                 menu = await context.bot.send_message(uid, "🎡 گردونه آرتیست‌ها", reply_markup=archive_roulette_keyboard())
@@ -4782,11 +4815,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     parse_mode=ParseMode.MARKDOWN,
                     reply_markup=roulette_result_keyboard(artist["id"]),
                 )
-                try:
-                    await send_roulette_backup(uid, context, "auto")
-                except Exception as backup_exc:
-                    print("Archive Roulette auto-backup delivery failed:", repr(backup_exc))
-                    await context.bot.send_message(chat_id=uid, text="⚠️ انتخاب ثبت شد، اما ارسال بکاپ خودکار ناموفق بود. از گزینهٔ بکاپ دستی استفاده کن.")
+                # Auto-backup is intentionally deferred until the artist's status is decided.
                 return
 
             if data.startswith("arou:status:"):
@@ -4794,6 +4823,11 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 item = store.set_status(uid, artist_id, status)
                 label = {"active":"در گردونه باقی ماند","removed":"از گردونه خارج شد","archived":"به‌عنوان تکمیل‌شده ثبت شد"}[status]
                 await roulette_edit(query, f"✅ {item['name']} {label}.", archive_roulette_keyboard())
+                try:
+                    await send_roulette_backup(uid, context, "auto")
+                except Exception as backup_exc:
+                    print("Archive Roulette auto-backup delivery failed:", repr(backup_exc))
+                    await context.bot.send_message(chat_id=uid, text="⚠️ تغییر وضعیت ثبت شد، اما ارسال بکاپ خودکار ناموفق بود. از گزینهٔ بکاپ دستی استفاده کن.")
                 return
 
             if data.startswith("arou:delete:"):
@@ -7261,10 +7295,10 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 # if nothing selected, use all pending/failed
                 targets = [t for t in tracks if _status_for_slot(t, slot) in ("pending", "failed")]
             targets = sorted(targets, key=lambda t: (t.get("index") is None, t.get("index", 0)))
-            if len(targets) < 4:
+            if len(targets) < 2:
                 await query.message.reply_text(
-                    f"برای Media Group حداقل ۴ ترک لازم است (الان {len(targets)}).\n"
-                    "از «ارسال انتخاب‌شده‌ها» برای ارسال تکی استفاده کن."
+                    f"برای Media Group حداقل ۲ ترک لازم است (الان {len(targets)}).\n"
+                    "برای یک ترک از «ارسال انتخاب‌شده‌ها» استفاده کن."
                 )
                 return
             context.user_data["af_album_busy"] = True
@@ -8382,6 +8416,11 @@ async def stage_one_track_to_source1(bot, source1_chat_id: int, track: dict) -> 
             "file_id": file_id,
             "file_unique_id": file_unique_id or "",
         }
+    except RetryAfter as e:
+        wait_seconds = max(1, int(getattr(e, "retry_after", 1)))
+        print(f"MG stage flood control: wait {wait_seconds}s")
+        await asyncio.sleep(wait_seconds + 1)
+        return await stage_one_track_to_source1(bot, source1_chat_id, track)
     except (TimedOut, NetworkError) as e:
         print("MG stage network:", repr(e))
         return "unknown", str(e)
@@ -8410,6 +8449,11 @@ async def send_mg_group_to_dest(bot, dest_chat_id: int, staged_tracks: list) -> 
     try:
         await bot.send_media_group(chat_id=dest_chat_id, media=media)
         return "sent", "ok"
+    except RetryAfter as e:
+        wait_seconds = max(1, int(getattr(e, "retry_after", 1)))
+        print(f"MG media-group flood control: wait {wait_seconds}s")
+        await asyncio.sleep(wait_seconds + 1)
+        return await send_mg_group_to_dest(bot, dest_chat_id, staged_tracks)
     except (TimedOut, NetworkError) as e:
         print("MG send_media_group network:", repr(e))
         return "unknown", str(e)

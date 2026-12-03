@@ -33,15 +33,18 @@ ST_COMPLETED = "Completed"
 
 
 def partition_album_sizes(n: int) -> List[int]:
-    """Split n tracks into groups of 4..10. Empty if n < 4.
+    """Split tracks into Telegram media groups (2..10 tracks each).
 
-    Rules:
-    - each group size in [4, 10]
-    - order preserved (sizes apply sequentially)
-    - remainder 1..3 is absorbed by shrinking the previous chunk
+    Two- and three-track albums are sent as one group. For larger albums,
+    retain the established 4..10 distribution, including the 11-track
+    special split requested by the application.
     """
-    if n < 4:
+    if n < 2:
         return []
+    if n <= 3:
+        return [n]
+    if n == 11:
+        return [4, 7]
     sizes: List[int] = []
     remaining = n
     while remaining > 0:
@@ -75,7 +78,7 @@ def partition_album_sizes(n: int) -> List[int]:
     # final safety: clamp
     out = []
     for s in sizes:
-        if s < 4 or s > 10:
+        if s < 2 or s > 10:
             # should not happen; fall back to safe chunks
             return _fallback_partition(n)
         out.append(s)
@@ -85,7 +88,7 @@ def partition_album_sizes(n: int) -> List[int]:
 
 
 def _fallback_partition(n: int) -> List[int]:
-    if n < 4:
+    if n < 2:
         return []
     sizes = []
     remaining = n
@@ -328,8 +331,8 @@ class AlbumMediaGroupStore:
 def verify_partition_examples() -> List[str]:
     """Return list of failure messages; empty means all required examples pass."""
     expected = {
-        4: [4], 5: [5], 6: [6], 7: [7], 8: [8], 9: [9], 10: [10],
-        11: [7, 4], 12: [8, 4], 13: [9, 4], 14: [10, 4], 15: [10, 5],
+        2: [2], 3: [3], 4: [4], 5: [5], 6: [6], 7: [7], 8: [8], 9: [9], 10: [10],
+        11: [4, 7], 12: [8, 4], 13: [9, 4], 14: [10, 4], 15: [10, 5],
         16: [10, 6], 17: [10, 7], 18: [10, 8], 19: [10, 9], 20: [10, 10],
         21: [10, 7, 4], 22: [10, 8, 4], 23: [10, 9, 4], 24: [10, 10, 4],
         25: [10, 10, 5], 26: [10, 10, 6], 27: [10, 10, 7], 28: [10, 10, 8],
@@ -343,7 +346,7 @@ def verify_partition_examples() -> List[str]:
         if sum(got) != n:
             failures.append(f"n={n}: sum mismatch {sum(got)}")
         for s in got:
-            if s < 4 or s > 10:
+            if s < 2 or s > 10:
                 failures.append(f"n={n}: invalid size {s}")
     # also random larger checks
     for n in range(32, 80):
