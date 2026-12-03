@@ -187,6 +187,19 @@ def upsert_track(
         return int(row["id"]) if row else 0
 
 
+
+def clear_source_tracks(data_dir: Path, owner_id: int, source: str) -> int:
+    """Clear one owner's local repository records for exactly one source."""
+    if source not in ("source_a", "source_b"):
+        raise ValueError("Invalid repository source")
+    with _conn(data_dir) as con:
+        cur = con.execute(
+            "DELETE FROM repo_tracks WHERE owner_id=? AND source=?",
+            (int(owner_id), source),
+        )
+        return int(cur.rowcount or 0)
+
+
 def count_tracks(data_dir: Path, owner_id: int, source: Optional[str] = None) -> int:
     with _conn(data_dir) as con:
         if source:

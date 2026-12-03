@@ -242,8 +242,9 @@ ADMIN_IDS = _parse_admin_ids(os.getenv("ADMIN_IDS", ""))
 MAX_SIZE = 20 * 1024 * 1024
 DATA_DIR = Path(os.getenv("DATA_DIR", "data"))
 DEFAULTS_FILE = DATA_DIR / "user_defaults.json"
-VERSION = "v8.3.7"
+VERSION = "v8.3.8"
 VERSION_CHANGES = [
+    "افزودن دکمه‌های Reset Source 1/2 Counter با انیمیشن و پاک‌سازی مستقل سوابق شمارش",
     "افزودن کانال Source جداگانه با دستور /addsource برای Media Group",
     "دستور /sources و نمایش Source در /channelstatus",
     "Media Group فقط از کانال Source استفاده می‌کند؛ Channel 1/2 بدون تغییر",
@@ -5772,6 +5773,51 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     lines.append(f"• {name}: خطا — {exc}")
             await query.message.reply_text("\n".join(lines), reply_markup=repo_menu_keyboard(uid))
             return
+        if data in ("repo:reset:source_a", "repo:reset:source_b"):
+            source = "source_a" if data.endswith("source_a") else "source_b"
+            source_label = "Source 1" if source == "source_a" else "Source 2"
+            await query.answer()
+            try:
+                await safe_delete_message(query.message)
+            except Exception:
+                pass
+
+            progress = await context.bot.send_message(
+                chat_id=query.message.chat_id,
+                text=f"🔄 Resetting {source_label} Counter."
+            )
+            started = asyncio.get_running_loop().time()
+            try:
+                channel_repo.clear_source_tracks(DATA_DIR, uid, source)
+
+                frames = (".", "..", "...")
+                frame_index = 0
+                while asyncio.get_running_loop().time() - started < 2.4:
+                    await asyncio.sleep(0.55)
+                    frame_index = (frame_index + 1) % len(frames)
+                    await progress.edit_text(
+                        f"🔄 Resetting {source_label} Counter{frames[frame_index]}"
+                    )
+
+                await progress.edit_text(
+                    f"✅ {source_label} Counter Reset Successfully!",
+                    reply_markup=repo_menu_keyboard(uid),
+                )
+            except Exception as exc:
+                print(f"Repository counter reset failed ({source}):", repr(exc))
+                try:
+                    await progress.edit_text(
+                        f"❌ Failed to reset {source_label} Counter. Please try again.",
+                        reply_markup=repo_menu_keyboard(uid),
+                    )
+                except Exception:
+                    await context.bot.send_message(
+                        chat_id=query.message.chat_id,
+                        text=f"❌ Failed to reset {source_label} Counter. Please try again.",
+                        reply_markup=repo_menu_keyboard(uid),
+                    )
+            return
+
         if data == "repo:stats":
             na = channel_repo.count_tracks(DATA_DIR, uid, "source_a")
             nb = channel_repo.count_tracks(DATA_DIR, uid, "source_b")
@@ -8150,6 +8196,8 @@ def repo_menu_keyboard(user_id: int) -> InlineKeyboardMarkup:
         [InlineKeyboardButton(label(b, "Source B", nb), callback_data="repo:set:source_b")],
         [InlineKeyboardButton(label(d, "Destination"), callback_data="repo:set:dest")],
         [InlineKeyboardButton("🔄 بررسی دسترسی ربات", callback_data="repo:check_access")],
+        [InlineKeyboardButton("🔄 Reset Source 1 Counter", callback_data="repo:reset:source_a")],
+        [InlineKeyboardButton("🔄 Reset Source 2 Counter", callback_data="repo:reset:source_b")],
         [InlineKeyboardButton("📊 آمار مخزن", callback_data="repo:stats")],
         [InlineKeyboardButton("🔙 منوی آرشیو", callback_data="arch:menu")],
     ])
