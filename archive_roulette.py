@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 SCHEMA_VERSION = 1
-APP_VERSION = "8.3.9"
+APP_VERSION = "9.0.0"
 STATUSES = {"active", "removed", "archived"}
 
 class RouletteError(ValueError):

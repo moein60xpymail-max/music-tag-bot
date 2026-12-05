@@ -1,3 +1,16 @@
+# Music Tag Bot v9.0.0
+
+## v9.0.0 — Configurable Audio Scanner + Auto Archive Processor
+- Configurable, persistent A/B duplicate threshold.
+- Manual / Automatic archive intake selection.
+- Sequential automatic source retrieval, Default Tags application, destination delivery, and per-track reporting.
+- Corrected Other Album protected fields: Album, Track Number, Album Artist only; Year and Disc Number follow Album Default Tags.
+- Promotional `@` suffix cleanup in protected Other Album fields.
+
+See `CHANGELOG_v9.0.0.md` and `TEST_REPORT_v9.0.0.md`.
+
+---
+
 # Music Tag Bot v8.3.3
 
 ## v8.3.3 — Album Mode navigation and editing fixes

@@ -242,7 +242,7 @@ ADMIN_IDS = _parse_admin_ids(os.getenv("ADMIN_IDS", ""))
 MAX_SIZE = 20 * 1024 * 1024
 DATA_DIR = Path(os.getenv("DATA_DIR", "data"))
 DEFAULTS_FILE = DATA_DIR / "user_defaults.json"
-VERSION = "v8.3.9"
+VERSION = "v9.0.0"
 VERSION_CHANGES = [
     "افزودن دکمه‌های Reset Source 1/2 Counter با انیمیشن و پاک‌سازی مستقل سوابق شمارش",
     "افزودن کانال Source جداگانه با دستور /addsource برای Media Group",
@@ -250,6 +250,9 @@ VERSION_CHANGES = [
     "Media Group فقط از کانال Source استفاده می‌کند؛ Channel 1/2 بدون تغییر",
     "رفع ناوبری منوی Tags و Default Tags (حذف منوی قبلی هنگام رفتن به تب جدید)",
     "رفع منوی Unreleased Track: حذف منو و بازگشت صحیح در هر سه گزینه",
+    "Audio Scanner A/B: آستانه تشخیص تکراری قابل تنظیم و ذخیره‌شونده",
+    "Auto Archive Processor: پردازش ترتیبی، اعمال Default Tags و گزارش مستقل خطاها",
+    "Other Album: محافظت از Album و Track Number و Album Artist؛ Year و Disc Number از پیش‌فرض‌ها",
 ]
 UNRELEASED_COVER_FILE = DATA_DIR / "unreleased_track_cover.jpg"
 ADMIN_REGISTRY_FILE = DATA_DIR / "admin_registry.json"
@@ -1168,8 +1171,8 @@ def generate_other_album_filename(artist: str, title: str, album_artist: str) ->
 
 
 def apply_other_album_defaults(path: str, defaults: Dict[str, Any]) -> None:
-    """Apply album defaults without touching Album, Track, Disc, Album Artist or Year."""
-    protected = {"album", "track", "disc", "albumartist", "year"}
+    """Apply defaults while preserving only Album, Track Number and Album Artist."""
+    protected = {"album", "track", "albumartist"}
     for key in DEFAULT_FIELD_ORDER:
         if key in protected:
             continue
@@ -1185,6 +1188,18 @@ def apply_other_album_defaults(path: str, defaults: Dict[str, Any]) -> None:
         value = defaults.get(key, "")
         if value not in (None, ""):
             set_tag(path, key, value)
+    # The three preserved fields may only lose promotional @suffixes.
+    try:
+        protected_values = get_tags(path)
+        for key in ("album", "track", "albumartist"):
+            raw = str(protected_values.get(key) or "").strip()
+            cleaned = re.sub(r"@.*$", "", raw).strip()
+            if cleaned and cleaned != "—":
+                set_tag(path, key, cleaned)
+            else:
+                delete_tag(path, key)
+    except Exception as exc:
+        print("Other Album protected-tag cleanup warning:", repr(exc))
 
 
 def internet_review_keyboard(pending: Dict[str, Any]) -> InlineKeyboardMarkup:
@@ -2156,8 +2171,8 @@ def export_source_txt(archive: dict, source_key: str) -> bytes:
     return ("\n".join(lines) + "\n").encode("utf-8")
 
 
-def archive_keyboard():
-    return InlineKeyboardMarkup([
+def archive_keyboard(include_auto_resume=False):
+    rows = [
         [InlineKeyboardButton("📥 دریافت Source A / B", callback_data="arch:review_menu")],
         [InlineKeyboardButton("🗂 مخزن کانال‌ها", callback_data="repo:menu")],
         [InlineKeyboardButton("🎧 Audio Scanner (A/B)", callback_data="ascan:menu")],
@@ -2165,7 +2180,10 @@ def archive_keyboard():
         [InlineKeyboardButton("🩺 سلامت منابع A/B", callback_data="arch:health")],
         [InlineKeyboardButton("📥 ورودی بررسی منابع", callback_data="arch:input_menu")],
         [InlineKeyboardButton("❌ بستن آرشیو", callback_data="arch:close")],
-    ])
+    ]
+    if include_auto_resume:
+        rows.insert(-1, [InlineKeyboardButton("▶️ ادامه آرشیو خودکار قبلی", callback_data="arch:auto_resume")])
+    return InlineKeyboardMarkup(rows)
 
 def audio_scanner_keyboard():
     """Minimal scanner UI — definite dups are auto-resolved; only review needs attention."""
@@ -2174,6 +2192,7 @@ def audio_scanner_keyboard():
         [InlineKeyboardButton("📊 گزارش آخرین اسکن", callback_data="ascan:results")],
         [InlineKeyboardButton("🔎 نیازمند بررسی", callback_data="ascan:review_list")],
         [InlineKeyboardButton("📄 دریافت خروجی فهرست", callback_data="ascan:export")],
+        [InlineKeyboardButton("⚙️ تنظیم آستانه تشخیص تکراری", callback_data="ascan:settings")],
         [InlineKeyboardButton("🔙 منوی آرشیو", callback_data="arch:menu")],
     ])
 
@@ -2373,21 +2392,47 @@ async def _fingerprint_source_item(context, entry, source_label, temp_root: Path
             pass
 
 
-def _is_exact_match(analysis_a, analysis_b) -> tuple[bool, float]:
+def load_scanner_threshold(user_id: int) -> float:
+    ensure_data_dir()
+    path = DATA_DIR / "audio_scanner_settings.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        value = float((data.get(str(user_id)) or {}).get("threshold", DEFAULT_THRESHOLD))
+        return max(50.0, min(100.0, value))
+    except Exception:
+        return DEFAULT_THRESHOLD
+
+
+def save_scanner_threshold(user_id: int, value: float) -> None:
+    ensure_data_dir()
+    path = DATA_DIR / "audio_scanner_settings.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict): data = {}
+    except Exception:
+        data = {}
+    data.setdefault(str(user_id), {})["threshold"] = float(max(50.0, min(100.0, value)))
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _is_exact_match(analysis_a, analysis_b, threshold=EXACT_THRESHOLD) -> tuple[bool, float]:
     if not analysis_a or not analysis_b:
         return False, 0.0
     score = similarity_between_analyses(analysis_a, analysis_b)
-    return score >= EXACT_THRESHOLD, score
+    return score >= float(threshold), score
 
 
-def _is_review_match(analysis_a, analysis_b) -> tuple[bool, float]:
+def _is_review_match(analysis_a, analysis_b, threshold=EXACT_THRESHOLD) -> tuple[bool, float]:
     if not analysis_a or not analysis_b:
         return False, 0.0
+    review_floor = min(REVIEW_THRESHOLD, max(0.0, float(threshold) - 0.01))
     score = similarity_between_analyses(analysis_a, analysis_b)
-    return REVIEW_THRESHOLD <= score < EXACT_THRESHOLD, score
+    return review_floor <= score < float(threshold), score
 
 
-async def resolve_archive_with_priority(context, progress_cb=None) -> dict:
+async def resolve_archive_with_priority(context, progress_cb=None, threshold=EXACT_THRESHOLD) -> dict:
     """Fingerprint Source A/B, auto-drop definite duplicates with A priority.
 
     Returns stats + final queue written into context.user_data['archive']['queue'].
@@ -2438,7 +2483,7 @@ async def resolve_archive_with_priority(context, progress_cb=None) -> dict:
             for kept_item, kept_an in kept_a:
                 if kept_item.get("removed"):
                     continue
-                exact, score = _is_exact_match(analysis, kept_an)
+                exact, score = _is_exact_match(analysis, kept_an, threshold)
                 if exact:
                     item["removed"] = True
                     item["removed_reason"] = f"duplicate_within_A score={score}"
@@ -2447,7 +2492,7 @@ async def resolve_archive_with_priority(context, progress_cb=None) -> dict:
                     stats["removed_definite"] += 1
                     drop = True
                     break
-                rev, score = _is_review_match(analysis, kept_an)
+                rev, score = _is_review_match(analysis, kept_an, threshold)
                 if rev:
                     item["review"] = True
                     item["duplicate_level"] = "review"
@@ -2481,7 +2526,7 @@ async def resolve_archive_with_priority(context, progress_cb=None) -> dict:
             # Compare against kept A — A always wins
             drop = False
             for kept_item, kept_an in kept_a:
-                exact, score = _is_exact_match(analysis, kept_an)
+                exact, score = _is_exact_match(analysis, kept_an, threshold)
                 if exact:
                     item["removed"] = True
                     item["removed_reason"] = f"duplicate_of_A score={score}"
@@ -2492,7 +2537,7 @@ async def resolve_archive_with_priority(context, progress_cb=None) -> dict:
                     stats["removed_definite"] += 1
                     drop = True
                     break
-                rev, score = _is_review_match(analysis, kept_an)
+                rev, score = _is_review_match(analysis, kept_an, threshold)
                 if rev:
                     item["review"] = True
                     item["duplicate_level"] = "review"
@@ -2507,7 +2552,7 @@ async def resolve_archive_with_priority(context, progress_cb=None) -> dict:
                 continue
             # Dedup within kept B
             for kb_item, kb_an in kept_b:
-                exact, score = _is_exact_match(analysis, kb_an)
+                exact, score = _is_exact_match(analysis, kb_an, threshold)
                 if exact:
                     item["removed"] = True
                     item["removed_reason"] = f"duplicate_within_B score={score}"
@@ -2556,6 +2601,301 @@ async def resolve_archive_with_priority(context, progress_cb=None) -> dict:
         return stats
     finally:
         shutil.rmtree(temp_root, ignore_errors=True)
+
+
+
+def archive_intake_mode_keyboard():
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("⚡ شروع آرشیو خودکار", callback_data="arch:mode:auto")],
+        [InlineKeyboardButton("🖐 شروع آرشیو دستی", callback_data="arch:mode:manual")],
+        [InlineKeyboardButton("❌ لغو", callback_data="arch:start_cancel")],
+    ])
+
+
+def archive_start_keyboard():
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("▶️ شروع از ابتدا", callback_data="arch:start_begin")],
+        [InlineKeyboardButton("⏩ شروع از آهنگ انتخابی", callback_data="arch:start_pick")],
+        [InlineKeyboardButton("❌ لغو", callback_data="arch:start_cancel")],
+    ])
+
+
+def _archive_other_album(tags: dict, defaults: dict) -> bool:
+    title = str(tags.get("title") or "").strip()
+    album = str(tags.get("album") or "").strip()
+    album_artist = str(tags.get("albumartist") or "").strip()
+    track_raw = str(tags.get("track") or "").strip()
+    try:
+        track_no = int(re.match(r"\s*(\d+)", track_raw).group(1))
+    except Exception:
+        return False
+    target = str(defaults.get("artist") or defaults.get("albumartist") or "").strip()
+    if not (album and title and normalize_name(album) != normalize_name(title)):
+        return False
+    if not (2 <= track_no <= 30):
+        return False
+    if not target:
+        return False
+    target_names = {normalize_name(x) for x in split_artists(target) if normalize_name(x)}
+    album_names = {normalize_name(x) for x in split_artists(album_artist) if normalize_name(x)}
+    return not bool(target_names & album_names)
+
+
+def _clean_protected_promo(value):
+    return re.sub(r"@.*$", "", str(value or "")).strip()
+
+
+async def auto_archive_worker(context, user_id: int, chat_id: int, status_message_id: int):
+    """Process archive queue sequentially; journal each outcome to persistent repository state."""
+    archive = context.user_data.get("archive") or {}
+    queue = archive.get("queue") or []
+    dest = channel_repo.get_repo_channel(DATA_DIR, user_id, "dest")
+    saved_state = channel_repo.load_queue_state(DATA_DIR, user_id) or {}
+    saved_outcomes = saved_state.get("outcomes") if saved_state.get("mode") == "auto" else None
+    outcomes = {"success": list((saved_outcomes or {}).get("success") or []),
+                "duplicate": [tuple(x) for x in ((saved_outcomes or {}).get("duplicate") or [])],
+                "failed": [tuple(x) for x in ((saved_outcomes or {}).get("failed") or [])]}
+    bot = context.application.bot
+    if not dest:
+        await bot.edit_message_text(chat_id=chat_id, message_id=status_message_id,
+            text="❌ کانال مقصد در «مخزن کانال‌ها» تنظیم نشده است. ابتدا مقصد را تنظیم کن.",
+            reply_markup=archive_keyboard())
+        return
+    archive["auto_running"] = True
+    archive["auto_cancel"] = False
+    archive["auto_pause"] = False
+    archive["auto_skip"] = False
+    temp_root = Path(tempfile.mkdtemp(prefix="auto_archive_", dir=str(DATA_DIR)))
+    try:
+        for index, item in enumerate(queue):
+            if item.get("status") in ("confirmed", "delivered", "duplicate", "failed", "skipped", "too_large"):
+                continue
+            if archive.get("auto_cancel"):
+                break
+            while archive.get("auto_pause") and not archive.get("auto_cancel"):
+                await asyncio.sleep(1)
+            if archive.get("auto_cancel"):
+                break
+            if archive.get("auto_skip"):
+                archive["auto_skip"] = False
+                item["status"] = "skipped"
+                outcomes["failed"].append((item.get("title") or item.get("name") or f"Track {index+1}", "با درخواست کاربر رد شد"))
+                try:
+                    channel_repo.save_queue_state(DATA_DIR, user_id, {"queue": queue, "cursor": index,
+                        "mode": "auto", "outcomes": outcomes, "updated_at": time.time()})
+                except Exception:
+                    pass
+                continue
+
+            label = item.get("title") or Path(str(item.get("name") or "بدون نام")).stem
+            item["status"] = "in_progress"
+            try:
+                # A track already present in the destination is skipped, never re-sent.
+                dest_match, dest_conf = channel_repo.match_track(DATA_DIR, user_id,
+                    title=item.get("title") or "", artist=item.get("artist") or "",
+                    file_name=item.get("name") or "", duration=int(item.get("duration") or 0),
+                    preferred_source="dest")
+                if dest_match and dest_conf in ("exact", "high"):
+                    item["status"] = "duplicate"
+                    outcomes["duplicate"].append((label, "از قبل در آرشیو مقصد وجود دارد"))
+                    try:
+                        channel_repo.save_queue_state(DATA_DIR, user_id, {"queue": queue, "cursor": index,
+                            "mode": "auto", "outcomes": outcomes, "updated_at": time.time()})
+                    except Exception:
+                        pass
+                    try:
+                        await bot.edit_message_text(chat_id=chat_id, message_id=status_message_id,
+                            text=f"⚡ آرشیو خودکار\nپیشرفت: {index+1}/{len(queue)}\nموفق: {len(outcomes['success'])} | تکراری: {len(outcomes['duplicate'])} | ناموفق: {len(outcomes['failed'])}\n\nتکراری: {label}",
+                            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⏸ توقف", callback_data="arch:auto_pause"),
+                                                                InlineKeyboardButton("⏭ رد آهنگ", callback_data="arch:auto_skip")],
+                                                               [InlineKeyboardButton("❌ لغو عملیات", callback_data="arch:auto_cancel")]]))
+                    except Exception:
+                        pass
+                    continue
+                # Locate original in the declared source first; fall back to either source.
+                src_key = str(item.get("source") or "").lower()
+                preferred = "source_a" if src_key in ("a", "source_a") else ("source_b" if src_key in ("b", "source_b") else None)
+                match = None
+                confidence = "none"
+                if preferred:
+                    match, confidence = channel_repo.match_track(DATA_DIR, user_id,
+                        title=item.get("title") or "", artist=item.get("artist") or "",
+                        file_name=item.get("name") or "", duration=int(item.get("duration") or 0),
+                        preferred_source=preferred)
+                if not match or confidence not in ("exact", "high"):
+                    match, confidence = channel_repo.match_track(DATA_DIR, user_id,
+                        title=item.get("title") or "", artist=item.get("artist") or "",
+                        file_name=item.get("name") or "", duration=int(item.get("duration") or 0))
+                file_id = (match or {}).get("file_id") or item.get("file_id")
+                if not file_id:
+                    raise RuntimeError("فایل در Source A/B پیدا نشد")
+                if match and match.get("file_size") and int(match["file_size"]) > MAX_SIZE:
+                    item["status"] = "too_large"
+                    outcomes["failed"].append((label, "حجم بیشتر از محدودیت ۲۰ مگابایت"))
+                    channel_repo.save_queue_state(DATA_DIR, user_id, {"queue": queue, "cursor": index,
+                        "mode": "auto", "outcomes": outcomes, "updated_at": time.time()})
+                    continue
+                tg_file = await bot.get_file(file_id)
+                tmp_path = temp_root / f"track_{index+1}.mp3"
+                await download_to_drive_retry(tg_file, str(tmp_path))
+                if tmp_path.stat().st_size > MAX_SIZE:
+                    item["status"] = "too_large"
+                    outcomes["failed"].append((label, "حجم بیشتر از محدودیت ۲۰ مگابایت"))
+                    tmp_path.unlink(missing_ok=True)
+                    channel_repo.save_queue_state(DATA_DIR, user_id, {"queue": queue, "cursor": index,
+                        "mode": "auto", "outcomes": outcomes, "updated_at": time.time()})
+                    continue
+                mt_load(str(tmp_path))
+                MP3(str(tmp_path))
+
+                defaults_bundle = get_user_defaults(user_id)
+                single_defaults = defaults_bundle.get("single") or {}
+                album_defaults = defaults_bundle.get("album") or {}
+                original_tags = get_tags(str(tmp_path))
+                cover_backup = get_cover(str(tmp_path))
+                target_defaults = dict(album_defaults)
+                target_defaults.update({k: v for k, v in single_defaults.items() if v not in (None, "")})
+                is_other = _archive_other_album(original_tags, target_defaults)
+                if is_other:
+                    # Preserve exactly Album, Track Number, Album Artist; defaults control Year and Disc.
+                    protected = {k: original_tags.get(k) for k in ("album", "track", "albumartist")}
+                    apply_defaults_to_file(str(tmp_path), album_defaults, is_single=False)
+                    for key, value in protected.items():
+                        clean = _clean_protected_promo(value)
+                        if clean and clean != "—":
+                            set_tag(str(tmp_path), key, clean)
+                        else:
+                            delete_tag(str(tmp_path), key)
+                else:
+                    apply_defaults_to_file(str(tmp_path), single_defaults, is_single=True)
+                if cover_backup:
+                    restore_cover_from_backup(str(tmp_path), cover_backup)
+
+                final_tags = get_tags(str(tmp_path))
+                while True:
+                    try:
+                        with open(tmp_path, "rb") as audio_file:
+                            sent = await bot.send_audio(
+                                chat_id=int(dest["chat_id"]), audio=audio_file,
+                                filename=Path(str(item.get("name") or f"{label}.mp3")).name,
+                                title=None if final_tags.get("title") in (None, "", "—") else final_tags.get("title"),
+                                performer=None if final_tags.get("artist") in (None, "", "—") else final_tags.get("artist"),
+                                duration=int(item.get("duration") or 0) or None,
+                            )
+                        break
+                    except RetryAfter as flood:
+                        await asyncio.sleep(max(1, int(getattr(flood, "retry_after", 1))) + 1)
+                sent_audio = getattr(sent, "audio", None) or getattr(sent, "document", None)
+                if sent_audio:
+                    channel_repo.upsert_track(DATA_DIR, user_id, "dest", sent.chat_id, sent.message_id,
+                        file_id=sent_audio.file_id, file_unique_id=getattr(sent_audio, "file_unique_id", ""),
+                        file_name=Path(str(item.get("name") or f"{label}.mp3")).name,
+                        title=final_tags.get("title") or label, performer=final_tags.get("artist") or "",
+                        duration=int(item.get("duration") or 0), file_size=getattr(sent_audio, "file_size", 0) or 0,
+                        mime_type="audio/mpeg", status="sent")
+                item["status"] = "confirmed"
+                item["processed_at"] = time.time()
+                outcomes["success"].append(label)
+                tmp_path.unlink(missing_ok=True)
+            except RetryAfter as exc:
+                wait = max(1, int(getattr(exc, "retry_after", 1))) + 1
+                await asyncio.sleep(wait)
+                # Retry once through the same item on next run, do not mark as successful.
+                item["status"] = "pending"
+                outcomes["failed"].append((label, f"محدودیت ارسال تلگرام؛ {wait} ثانیه انتظار"))
+            except Exception as exc:
+                item["status"] = "failed"
+                outcomes["failed"].append((label, str(exc)[:220] or type(exc).__name__)
+                )
+            finally:
+                try:
+                    tmp_path.unlink(missing_ok=True)
+                except Exception:
+                    pass
+            try:
+                channel_repo.save_queue_state(DATA_DIR, user_id, {"queue": queue, "cursor": index,
+                    "mode": "auto", "outcomes": outcomes, "updated_at": time.time()})
+            except Exception as persist_exc:
+                print("auto archive state persistence error:", repr(persist_exc))
+            done = len(outcomes["success"]) + len(outcomes["duplicate"]) + len(outcomes["failed"])
+            try:
+                await bot.edit_message_text(chat_id=chat_id, message_id=status_message_id,
+                    text=f"⚡ آرشیو خودکار در حال اجراست\nپیشرفت: {index+1}/{len(queue)}\nموفق: {len(outcomes['success'])} | تکراری: {len(outcomes['duplicate'])} | ناموفق: {len(outcomes['failed'])}\n\nآخرین آهنگ: {label}",
+                    reply_markup=InlineKeyboardMarkup([
+                        [InlineKeyboardButton("⏸ توقف", callback_data="arch:auto_pause"),
+                         InlineKeyboardButton("⏭ رد آهنگ", callback_data="arch:auto_skip")],
+                        [InlineKeyboardButton("❌ لغو عملیات", callback_data="arch:auto_cancel")],
+                    ]))
+            except Exception:
+                pass
+        remaining_count = sum(1 for x in queue if x.get("status") in ("pending", "in_progress"))
+        summary = [f"⚡ گزارش آرشیو خودکار",
+            f"وضعیت: {'لغوشده' if archive.get('auto_cancel') else 'پایان‌یافته'}",
+            f"کل فهرست: {len(queue)}",
+            f"باقی‌مانده: {remaining_count}",
+            f"موفق: {len(outcomes['success'])}",
+            f"تکراری: {len(outcomes['duplicate'])}",
+            f"ناموفق/ردشده: {len(outcomes['failed'])}"]
+        if outcomes["duplicate"]:
+            summary += ["", "موارد تکراری:"]
+            summary += [f"• {name} — {reason}" for name, reason in outcomes["duplicate"]]
+        if outcomes["failed"]:
+            summary += ["", "موارد ناموفق:"]
+            summary += [f"• {name} — {reason}" for name, reason in outcomes["failed"]]
+        summary += ["", "آهنگ‌های موفق:"]
+        summary += [f"• {name}" for name in outcomes["success"][:80]]
+        final_text = "\n".join(summary)
+        archive["auto_running"] = False
+        archive["auto_report"] = final_text
+        dashboard_text = final_text
+        if len(final_text) > 3500:
+            report_buf = BytesIO(final_text.encode("utf-8"))
+            report_buf.name = "auto_archive_report.txt"
+            await bot.send_document(chat_id=chat_id, document=report_buf,
+                filename="auto_archive_report.txt", caption="📄 گزارش کامل آرشیو خودکار؛ شامل نام همه آهنگ‌ها و دلیل خطاها.")
+            dashboard_text = (
+                f"⚡ آرشیو خودکار {'لغو شد' if archive.get('auto_cancel') else 'پایان یافت'}\n"
+                f"کل: {len(queue)} | باقی‌مانده: {remaining_count}\n"
+                f"موفق: {len(outcomes['success'])} | تکراری: {len(outcomes['duplicate'])} | ناموفق: {len(outcomes['failed'])}\n\n"
+                "گزارش کامل به‌صورت فایل متنی ارسال شد."
+            )
+        await bot.edit_message_text(chat_id=chat_id, message_id=status_message_id,
+            text=dashboard_text, reply_markup=archive_keyboard())
+    finally:
+        archive["auto_running"] = False
+        shutil.rmtree(temp_root, ignore_errors=True)
+
+
+async def launch_auto_archive(context, user_id, chat_id, source_message):
+    archive = context.user_data.get("archive") or {}
+    queue = archive.get("queue") or []
+    pending = [x for x in queue if x.get("status") == "pending"]
+    if not pending:
+        await source_message.reply_text("در این بازه آهنگ در انتظاری برای پردازش وجود ندارد.")
+        return
+    if not archive.pop("auto_resuming", False):
+        channel_repo.save_queue_state(DATA_DIR, user_id, {
+            "queue": queue, "cursor": 0, "mode": "auto",
+            "outcomes": {"success": [], "duplicate": [], "failed": []},
+            "updated_at": time.time(),
+        })
+    status_text = f"⚡ پردازش خودکار شروع شد.\nتعداد آهنگ‌های باقی‌مانده: {len(pending)}"
+    status_kb = InlineKeyboardMarkup([[InlineKeyboardButton("⏸ توقف", callback_data="arch:auto_pause"),
+                                       InlineKeyboardButton("⏭ رد آهنگ", callback_data="arch:auto_skip")],
+                                      [InlineKeyboardButton("❌ لغو عملیات", callback_data="arch:auto_cancel")]])
+    prompt_id = context.user_data.pop("archive_start_prompt_id", None)
+    if prompt_id:
+        await context.bot.edit_message_text(chat_id=chat_id, message_id=prompt_id,
+            text=status_text, reply_markup=status_kb)
+        status_message_id = prompt_id
+    elif getattr(getattr(source_message, "from_user", None), "is_bot", False):
+        await source_message.edit_text(status_text, reply_markup=status_kb)
+        status_message_id = source_message.message_id
+    else:
+        sent = await source_message.reply_text(status_text, reply_markup=status_kb)
+        status_message_id = sent.message_id
+    task = asyncio.create_task(auto_archive_worker(context, user_id, chat_id, status_message_id))
+    context.user_data["auto_archive_task"] = task
 
 
 def build_archive_manifest_bytes(archive: dict) -> bytes:
@@ -2648,7 +2988,7 @@ async def audio_scanner_worker(context, user_id, chat_id, progress_message_id):
                 pass
 
         try:
-            stats = await resolve_archive_with_priority(context, progress_cb=progress_cb)
+            stats = await resolve_archive_with_priority(context, progress_cb=progress_cb, threshold=load_scanner_threshold(user_id))
         except asyncio.CancelledError:
             await bot.edit_message_text(
                 chat_id=chat_id, message_id=progress_message_id,
@@ -3425,7 +3765,16 @@ async def receive_audio(update: Update, context: ContextTypes.DEFAULT_TYPE):
             if manifest.get("format")!="archive-v1" or not isinstance(manifest.get("tracks"),list) or not manifest["tracks"]: raise ValueError()
             context.user_data["archive"]={"phase":"queue","sources":{"source_a":[],"source_b":[]},"queue":[dict(x,status="pending") for x in manifest["tracks"]],"cursor":0}
             context.user_data["waiting"]=None
-            await message.reply_text(f"✅ فهرست دریافت شد: {len(manifest['tracks'])} آهنگ\nنقطه شروع را انتخاب کن:", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("▶️ شروع از ابتدا", callback_data="arch:start_begin")],[InlineKeyboardButton("⏩ شروع از آهنگ انتخابی", callback_data="arch:start_pick")],[InlineKeyboardButton("❌ لغو", callback_data="arch:start_cancel")]]))
+            prompt_id = context.user_data.pop("archive_input_prompt_id", None)
+            prompt_text = f"✅ فهرست آهنگ دریافت شد: {len(manifest['tracks'])} آهنگ\nروش آرشیو را انتخاب کن:"
+            if prompt_id:
+                try:
+                    await context.bot.edit_message_text(chat_id=message.chat_id, message_id=prompt_id,
+                        text=prompt_text, reply_markup=archive_intake_mode_keyboard())
+                except Exception:
+                    await message.reply_text(prompt_text, reply_markup=archive_intake_mode_keyboard())
+            else:
+                await message.reply_text(prompt_text, reply_markup=archive_intake_mode_keyboard())
         except Exception as exc:
             await message.reply_text(f"خواندن فایل فهرست ناموفق بود: {exc}")
         return
@@ -4199,6 +4548,9 @@ async def receive_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 item["status"] = "skipped"
         context.user_data["waiting"] = None
         context.user_data["archive_start_from"] = num
+        if context.user_data.get("archive_mode") == "auto":
+            await launch_auto_archive(context, update.effective_user.id, update.effective_chat.id, update.message)
+            return
         # Jump open_next logic: find first pending from selected index
         idx = next((i for i, x in enumerate(queue) if i >= num - 1 and x.get("status") == "pending"), None)
         if idx is None:
@@ -4312,10 +4664,35 @@ async def receive_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             if not tracks or len(tracks) > 1000: raise ValueError()
             context.user_data["archive"] = {"phase":"queue", "sources":{"source_a":[],"source_b":[]}, "queue":[dict(x, status="pending") for x in tracks], "cursor":0}
             context.user_data["waiting"] = None
-            await update.message.reply_text(f"✅ فهرست دریافت شد: {len(tracks)} آهنگ\nنقطه شروع را انتخاب کن:", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("▶️ شروع از ابتدا", callback_data="arch:start_begin")],[InlineKeyboardButton("⏩ شروع از آهنگ انتخابی", callback_data="arch:start_pick")],[InlineKeyboardButton("❌ لغو", callback_data="arch:start_cancel")]]))
+            prompt_id = context.user_data.pop("archive_input_prompt_id", None)
+            prompt_text = f"✅ فهرست آهنگ دریافت شد: {len(tracks)} آهنگ\nروش آرشیو را انتخاب کن:"
+            if prompt_id:
+                try:
+                    await context.bot.edit_message_text(chat_id=update.effective_chat.id, message_id=prompt_id,
+                        text=prompt_text, reply_markup=archive_intake_mode_keyboard())
+                except Exception:
+                    await update.message.reply_text(prompt_text, reply_markup=archive_intake_mode_keyboard())
+            else:
+                await update.message.reply_text(prompt_text, reply_markup=archive_intake_mode_keyboard())
         except Exception:
             await update.message.reply_text("متن فهرست معتبر نیست. کل متن خروجی بررسی منابع را بدون تغییر ارسال کن.")
         return
+    if waiting == "scanner_threshold":
+        try:
+            value = float(text.strip().replace("٪", "").replace("%", "").replace(",", "."))
+            if not 50 <= value <= 100:
+                raise ValueError()
+            save_scanner_threshold(update.effective_user.id, value)
+            context.user_data["waiting"] = None
+            await update.message.reply_text(
+                f"✅ آستانه تشخیص تکراری روی {value:g}% ذخیره شد.",
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⚙️ تنظیمات اسکنر", callback_data="ascan:settings")],
+                                                  [InlineKeyboardButton("🎧 منوی اسکنر", callback_data="ascan:menu")]])
+            )
+        except Exception:
+            await update.message.reply_text("درصد معتبر نیست. عددی بین ۵۰ تا ۱۰۰ بفرست.")
+        return
+
     if not waiting:
         return
 
@@ -5662,12 +6039,45 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             text = (
                 "🎧 Audio Similarity Scanner\n\n"
                 "این ابزار آهنگ‌های ثبت‌شده از منابع A و B را با اثر انگشت صوتی مقایسه می‌کند. "
-                "فایل‌ها یکی‌یکی دانلود و پس از تحلیل فوراً پاک می‌شوند."
+                "فایل‌ها یکی‌یکی دانلود و پس از تحلیل فوراً پاک می‌شوند.\n"
+                f"آستانه حذف از فهرست: {load_scanner_threshold(user_id):g}%"
             )
             try:
                 await safe_edit_message_text(query.message, text, reply_markup=audio_scanner_keyboard())
             except Exception:
                 await query.message.reply_text(text, reply_markup=audio_scanner_keyboard())
+            return
+        if data == "ascan:settings":
+            if context.user_data.get("waiting") == "scanner_threshold":
+                context.user_data["waiting"] = None
+            current = load_scanner_threshold(user_id)
+            kb = InlineKeyboardMarkup([
+                [InlineKeyboardButton(f"{'☑️ ' if current == 90 else ''}90%", callback_data="ascan:set:90"),
+                 InlineKeyboardButton(f"{'☑️ ' if current == 95 else ''}95%", callback_data="ascan:set:95")],
+                [InlineKeyboardButton(f"{'☑️ ' if current == 97 else ''}97%", callback_data="ascan:set:97"),
+                 InlineKeyboardButton(f"{'☑️ ' if current == 99 else ''}99%", callback_data="ascan:set:99")],
+                [InlineKeyboardButton("✏️ درصد دلخواه", callback_data="ascan:set_custom")],
+                [InlineKeyboardButton("🔙 بازگشت", callback_data="ascan:menu")],
+            ])
+            await safe_edit_message_text(query.message,
+                f"⚙️ تنظیم آستانه تشخیص تکراری\n\nمقدار فعلی: {current:g}%\n"
+                "شباهت مساوی یا بیشتر از این مقدار، تکراری قطعی محسوب می‌شود و فقط از فهرست خروجی کنار گذاشته می‌شود.",
+                reply_markup=kb)
+            return
+        if data.startswith("ascan:set:"):
+            try:
+                value = float(data.rsplit(":", 1)[1])
+                save_scanner_threshold(user_id, value)
+                await safe_edit_message_text(query.message, f"✅ آستانه تشخیص تکراری روی {value:g}% ذخیره شد.",
+                    reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 تنظیمات اسکنر", callback_data="ascan:settings")],
+                                                       [InlineKeyboardButton("منوی اسکنر", callback_data="ascan:menu")]]))
+            except Exception as exc:
+                await query.answer(f"خطا در ذخیره تنظیم: {exc}", show_alert=True)
+            return
+        if data == "ascan:set_custom":
+            context.user_data["waiting"] = "scanner_threshold"
+            await safe_edit_message_text(query.message, "درصد موردنظر را بین ۵۰ تا ۱۰۰ بفرست؛ مثلاً ۹۵.",
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("❌ لغو", callback_data="ascan:settings")]]))
             return
         if data == "ascan:scan":
             if context.user_data.get("audio_scan_task") and not context.user_data["audio_scan_task"].done():
@@ -5968,10 +6378,15 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if data == "arch:menu":
             if a:
                 a["phase"] = "menu"
+            uid_for_resume = query.from_user.id if query.from_user else 0
+            saved_auto = channel_repo.load_queue_state(DATA_DIR, uid_for_resume) or {}
+            has_auto_resume = saved_auto.get("mode") == "auto" and any(
+                x.get("status") in ("pending", "in_progress") for x in (saved_auto.get("queue") or [])
+            )
             try:
-                await safe_edit_message_text(query.message, "📚 منوی آرشیو", reply_markup=archive_keyboard())
+                await safe_edit_message_text(query.message, "📚 منوی آرشیو", reply_markup=archive_keyboard(has_auto_resume))
             except Exception:
-                await query.message.reply_text("📚 منوی آرشیو", reply_markup=archive_keyboard())
+                await query.message.reply_text("📚 منوی آرشیو", reply_markup=archive_keyboard(has_auto_resume))
             return
         if data == "arch:close":
             # Full archive session teardown + UI cleanup
@@ -6052,7 +6467,52 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         if data == "arch:input_menu":
             context.user_data["waiting"] = "archive_manifest"
-            await query.message.reply_text("متن کامل خروجی مرحله «بررسی آهنگ‌های منابع» را ارسال کن.")
+            context.user_data["archive_input_prompt_id"] = query.message.message_id
+            await safe_edit_message_text(query.message, "متن کامل خروجی مرحله «بررسی آهنگ‌های منابع» را ارسال کن.",
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 منوی آرشیو", callback_data="arch:menu")]]))
+            return
+        if data in ("arch:mode:auto", "arch:mode:manual"):
+            context.user_data["archive_mode"] = "auto" if data.endswith("auto") else "manual"
+            await safe_edit_message_text(query.message,
+                f"روش انتخاب‌شده: {'آرشیو خودکار' if data.endswith('auto') else 'آرشیو دستی'}\nنقطه شروع را انتخاب کن:",
+                reply_markup=archive_start_keyboard())
+            return
+        if data == "arch:auto_resume":
+            saved = channel_repo.load_queue_state(DATA_DIR, query.from_user.id if query.from_user else 0)
+            if not saved or saved.get("mode") != "auto" or not saved.get("queue"):
+                await query.answer("صف قابل ادامه‌ای پیدا نشد.", show_alert=True)
+                return
+            recovered_queue = saved.get("queue") or []
+            for recovered_item in recovered_queue:
+                if recovered_item.get("status") == "in_progress":
+                    recovered_item["status"] = "pending"
+            context.user_data["archive"] = {"phase": "queue", "queue": recovered_queue,
+                                            "sources": {"source_a": [], "source_b": []},
+                                            "auto_resuming": True}
+            context.user_data["archive_mode"] = "auto"
+            await launch_auto_archive(context, query.from_user.id, query.message.chat_id, query.message)
+            return
+        if data == "arch:auto_pause":
+            a["auto_pause"] = not a.get("auto_pause", False)
+            paused = a["auto_pause"]
+            await query.answer("پردازش متوقف شد." if paused else "پردازش ادامه پیدا می‌کند.")
+            try:
+                await query.message.edit_reply_markup(reply_markup=InlineKeyboardMarkup([
+                    [InlineKeyboardButton("▶️ ادامه" if paused else "⏸ توقف", callback_data="arch:auto_pause"),
+                     InlineKeyboardButton("⏭ رد آهنگ", callback_data="arch:auto_skip")],
+                    [InlineKeyboardButton("❌ لغو عملیات", callback_data="arch:auto_cancel")],
+                ]))
+            except Exception:
+                pass
+            return
+        if data == "arch:auto_skip":
+            a["auto_skip"] = True
+            await query.answer("این آهنگ رد می‌شود.")
+            return
+        if data == "arch:auto_cancel":
+            a["auto_cancel"] = True
+            a["auto_pause"] = False
+            await query.answer("درخواست لغو ثبت شد.")
             return
         if data == "arch:start_a":
             a["phase"] = "source_a"
@@ -6220,8 +6680,10 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     return
             data = "arch:open_next"
         if data == "arch:start_begin":
-            # Mark nothing skipped; open first pending from start
             context.user_data.pop("archive_start_from", None)
+            if context.user_data.get("archive_mode") == "auto":
+                await launch_auto_archive(context, query.from_user.id, query.message.chat_id, query.message)
+                return
             data = "arch:open_next"
         if data == "arch:start_pick":
             queue = a.get("queue", [])
@@ -6229,14 +6691,16 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 await query.message.reply_text("صف آرشیو خالی است.")
                 return
             context.user_data["waiting"] = "archive_start_number"
-            await query.message.reply_text(
+            context.user_data["archive_start_prompt_id"] = query.message.message_id
+            await safe_edit_message_text(query.message,
                 f"شماره آهنگ شروع را بفرست (۱ تا {len(queue)}).\n"
-                "آهنگ‌های قبل از این شماره در این اجرا رد می‌شوند."
-            )
+                "آهنگ‌های قبل از این شماره در این اجرا رد می‌شوند.",
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("❌ لغو", callback_data="arch:start_cancel")]]))
             return
         if data == "arch:start_cancel":
             context.user_data["waiting"] = None
-            await query.message.reply_text("انتخاب نقطه شروع لغو شد.", reply_markup=archive_keyboard())
+            context.user_data.pop("archive_start_prompt_id", None)
+            await safe_edit_message_text(query.message, "انتخاب نقطه شروع لغو شد.", reply_markup=archive_keyboard())
             return
         if data == "arch:open_next":
             queue = a.get("queue", [])
