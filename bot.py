@@ -242,8 +242,9 @@ ADMIN_IDS = _parse_admin_ids(os.getenv("ADMIN_IDS", ""))
 MAX_SIZE = 20 * 1024 * 1024
 DATA_DIR = Path(os.getenv("DATA_DIR", "data"))
 DEFAULTS_FILE = DATA_DIR / "user_defaults.json"
-VERSION = "v9.0.0"
+VERSION = "v9.0.1"
 VERSION_CHANGES = [
+    "ارسال کاور آهنگ به‌عنوان thumbnail تلگرام در آرشیو خودکار",
     "افزودن دکمه‌های Reset Source 1/2 Counter با انیمیشن و پاک‌سازی مستقل سوابق شمارش",
     "افزودن کانال Source جداگانه با دستور /addsource برای Media Group",
     "دستور /sources و نمایش Source در /channelstatus",
@@ -2772,6 +2773,14 @@ async def auto_archive_worker(context, user_id: int, chat_id: int, status_messag
                     restore_cover_from_backup(str(tmp_path), cover_backup)
 
                 final_tags = get_tags(str(tmp_path))
+                # Telegram audio thumbnails are separate from the MP3's embedded APIC.
+                # Build a Telegram-compatible JPEG from the preserved original cover.
+                telegram_thumb = None
+                if cover_backup:
+                    try:
+                        telegram_thumb = make_telegram_thumbnail(cover_backup)
+                    except Exception as cover_exc:
+                        print("auto archive thumbnail preparation error:", repr(cover_exc))
                 while True:
                     try:
                         with open(tmp_path, "rb") as audio_file:
@@ -2781,6 +2790,7 @@ async def auto_archive_worker(context, user_id: int, chat_id: int, status_messag
                                 title=None if final_tags.get("title") in (None, "", "—") else final_tags.get("title"),
                                 performer=None if final_tags.get("artist") in (None, "", "—") else final_tags.get("artist"),
                                 duration=int(item.get("duration") or 0) or None,
+                                thumbnail=telegram_thumb,
                             )
                         break
                     except RetryAfter as flood:
