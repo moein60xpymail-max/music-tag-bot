@@ -2652,6 +2652,7 @@ async def auto_archive_worker(context, user_id: int, chat_id: int, status_messag
     queue = archive.get("queue") or []
     dest = channel_repo.get_repo_channel(DATA_DIR, user_id, "dest")
     saved_state = channel_repo.load_queue_state(DATA_DIR, user_id) or {}
+    force_rearchive = bool(archive.pop("force_rearchive", False) or saved_state.get("force_rearchive"))
     saved_outcomes = saved_state.get("outcomes") if saved_state.get("mode") == "auto" else None
     outcomes = {"success": list((saved_outcomes or {}).get("success") or []),
                 "duplicate": [tuple(x) for x in ((saved_outcomes or {}).get("duplicate") or [])],
@@ -2683,7 +2684,7 @@ async def auto_archive_worker(context, user_id: int, chat_id: int, status_messag
                 outcomes["failed"].append((item.get("title") or item.get("name") or f"Track {index+1}", "با درخواست کاربر رد شد"))
                 try:
                     channel_repo.save_queue_state(DATA_DIR, user_id, {"queue": queue, "cursor": index,
-                        "mode": "auto", "outcomes": outcomes, "updated_at": time.time()})
+                        "mode": "auto", "outcomes": outcomes, "force_rearchive": force_rearchive, "updated_at": time.time()})
                 except Exception:
                     pass
                 continue
@@ -2692,16 +2693,18 @@ async def auto_archive_worker(context, user_id: int, chat_id: int, status_messag
             item["status"] = "in_progress"
             try:
                 # A track already present in the destination is skipped, never re-sent.
-                dest_match, dest_conf = channel_repo.match_track(DATA_DIR, user_id,
-                    title=item.get("title") or "", artist=item.get("artist") or "",
-                    file_name=item.get("name") or "", duration=int(item.get("duration") or 0),
-                    preferred_source="dest")
+                dest_match, dest_conf = (None, "none")
+                if not force_rearchive:
+                    dest_match, dest_conf = channel_repo.match_track(DATA_DIR, user_id,
+                        title=item.get("title") or "", artist=item.get("artist") or "",
+                        file_name=item.get("name") or "", duration=int(item.get("duration") or 0),
+                        preferred_source="dest")
                 if dest_match and dest_conf in ("exact", "high"):
                     item["status"] = "duplicate"
                     outcomes["duplicate"].append((label, "از قبل در آرشیو مقصد وجود دارد"))
                     try:
                         channel_repo.save_queue_state(DATA_DIR, user_id, {"queue": queue, "cursor": index,
-                            "mode": "auto", "outcomes": outcomes, "updated_at": time.time()})
+                            "mode": "auto", "outcomes": outcomes, "force_rearchive": force_rearchive, "updated_at": time.time()})
                     except Exception:
                         pass
                     try:
@@ -2734,7 +2737,7 @@ async def auto_archive_worker(context, user_id: int, chat_id: int, status_messag
                     item["status"] = "too_large"
                     outcomes["failed"].append((label, "حجم بیشتر از محدودیت ۲۰ مگابایت"))
                     channel_repo.save_queue_state(DATA_DIR, user_id, {"queue": queue, "cursor": index,
-                        "mode": "auto", "outcomes": outcomes, "updated_at": time.time()})
+                        "mode": "auto", "outcomes": outcomes, "force_rearchive": force_rearchive, "updated_at": time.time()})
                     continue
                 tg_file = await bot.get_file(file_id)
                 tmp_path = temp_root / f"track_{index+1}.mp3"
@@ -2744,7 +2747,7 @@ async def auto_archive_worker(context, user_id: int, chat_id: int, status_messag
                     outcomes["failed"].append((label, "حجم بیشتر از محدودیت ۲۰ مگابایت"))
                     tmp_path.unlink(missing_ok=True)
                     channel_repo.save_queue_state(DATA_DIR, user_id, {"queue": queue, "cursor": index,
-                        "mode": "auto", "outcomes": outcomes, "updated_at": time.time()})
+                        "mode": "auto", "outcomes": outcomes, "force_rearchive": force_rearchive, "updated_at": time.time()})
                     continue
                 mt_load(str(tmp_path))
                 MP3(str(tmp_path))
@@ -2773,24 +2776,44 @@ async def auto_archive_worker(context, user_id: int, chat_id: int, status_messag
                     restore_cover_from_backup(str(tmp_path), cover_backup)
 
                 final_tags = get_tags(str(tmp_path))
-                # Telegram audio thumbnails are separate from the MP3's embedded APIC.
-                # Build a Telegram-compatible JPEG from the preserved original cover.
-                telegram_thumb = None
+                # Reuse the same filename rules as the interactive Apply Default Tags flow.
+                if is_other:
+                    output_name = generate_other_album_filename(
+                        final_tags.get("artist", ""),
+                        final_tags.get("title", ""),
+                        final_tags.get("albumartist", ""),
+                    )
+                else:
+                    output_name = generate_filename(
+                        final_tags.get("artist", ""), final_tags.get("title", "")
+                    )
+                if not output_name.lower().endswith(".mp3"):
+                    output_name += ".mp3"
+
+                # Telegram consumes upload streams. Keep JPEG bytes and create a fresh
+                # BytesIO for every send attempt, including attempts after RetryAfter.
+                telegram_thumb_bytes = None
                 if cover_backup:
                     try:
-                        telegram_thumb = make_telegram_thumbnail(cover_backup)
+                        prepared_thumb = make_telegram_thumbnail(cover_backup)
+                        telegram_thumb_bytes = prepared_thumb.getvalue()
+                        prepared_thumb.close()
                     except Exception as cover_exc:
                         print("auto archive thumbnail preparation error:", repr(cover_exc))
                 while True:
                     try:
+                        thumb_upload = None
+                        if telegram_thumb_bytes:
+                            thumb_upload = BytesIO(telegram_thumb_bytes)
+                            thumb_upload.name = "cover.jpg"
                         with open(tmp_path, "rb") as audio_file:
                             sent = await bot.send_audio(
                                 chat_id=int(dest["chat_id"]), audio=audio_file,
-                                filename=Path(str(item.get("name") or f"{label}.mp3")).name,
+                                filename=output_name,
                                 title=None if final_tags.get("title") in (None, "", "—") else final_tags.get("title"),
                                 performer=None if final_tags.get("artist") in (None, "", "—") else final_tags.get("artist"),
                                 duration=int(item.get("duration") or 0) or None,
-                                thumbnail=telegram_thumb,
+                                thumbnail=thumb_upload,
                             )
                         break
                     except RetryAfter as flood:
@@ -2799,7 +2822,7 @@ async def auto_archive_worker(context, user_id: int, chat_id: int, status_messag
                 if sent_audio:
                     channel_repo.upsert_track(DATA_DIR, user_id, "dest", sent.chat_id, sent.message_id,
                         file_id=sent_audio.file_id, file_unique_id=getattr(sent_audio, "file_unique_id", ""),
-                        file_name=Path(str(item.get("name") or f"{label}.mp3")).name,
+                        file_name=output_name,
                         title=final_tags.get("title") or label, performer=final_tags.get("artist") or "",
                         duration=int(item.get("duration") or 0), file_size=getattr(sent_audio, "file_size", 0) or 0,
                         mime_type="audio/mpeg", status="sent")
@@ -2824,7 +2847,7 @@ async def auto_archive_worker(context, user_id: int, chat_id: int, status_messag
                     pass
             try:
                 channel_repo.save_queue_state(DATA_DIR, user_id, {"queue": queue, "cursor": index,
-                    "mode": "auto", "outcomes": outcomes, "updated_at": time.time()})
+                    "mode": "auto", "outcomes": outcomes, "force_rearchive": force_rearchive, "updated_at": time.time()})
             except Exception as persist_exc:
                 print("auto archive state persistence error:", repr(persist_exc))
             done = len(outcomes["success"]) + len(outcomes["duplicate"]) + len(outcomes["failed"])
@@ -2884,9 +2907,11 @@ async def launch_auto_archive(context, user_id, chat_id, source_message):
         await source_message.reply_text("در این بازه آهنگ در انتظاری برای پردازش وجود ندارد.")
         return
     if not archive.pop("auto_resuming", False):
+        force_rearchive = bool(archive.get("force_rearchive"))
         channel_repo.save_queue_state(DATA_DIR, user_id, {
             "queue": queue, "cursor": 0, "mode": "auto",
             "outcomes": {"success": [], "duplicate": [], "failed": []},
+            "force_rearchive": force_rearchive,
             "updated_at": time.time(),
         })
     status_text = f"⚡ پردازش خودکار شروع شد.\nتعداد آهنگ‌های باقی‌مانده: {len(pending)}"
@@ -6692,6 +6717,14 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if data == "arch:start_begin":
             context.user_data.pop("archive_start_from", None)
             if context.user_data.get("archive_mode") == "auto":
+                # Explicit "start from beginning" means a fresh run, not resume.
+                # Clear queue statuses and old per-run outcomes, and ignore stale
+                # destination-index entries left behind after the user deletes posts.
+                archive_state = context.user_data.get("archive") or {}
+                for queued_item in archive_state.get("queue") or []:
+                    queued_item["status"] = "pending"
+                    queued_item.pop("processed_at", None)
+                archive_state["force_rearchive"] = True
                 await launch_auto_archive(context, query.from_user.id, query.message.chat_id, query.message)
                 return
             data = "arch:open_next"
