@@ -242,12 +242,12 @@ ADMIN_IDS = _parse_admin_ids(os.getenv("ADMIN_IDS", ""))
 MAX_SIZE = 20 * 1024 * 1024
 DATA_DIR = Path(os.getenv("DATA_DIR", "data"))
 DEFAULTS_FILE = DATA_DIR / "user_defaults.json"
-VERSION = "v9.1.2"
+VERSION = "v9.1.3"
 VERSION_CHANGES = [
-    "اصلاح کپشن پوستر: ایموجی‌های 🖇️ و 🎵 خارج از لینک؛ فقط متن Click to Join و Playnist لینک‌دار",
-    "یک خط خالی عمدی بین Click to Join و Playnist",
-    "حفظ ارسال عکس اصلی بدون دست‌کاری و ساختار دو خروجی Full Archive / Playnist از 9.1.1",
-    "هماهنگ‌سازی نسخه 9.1.2 در /version، config.py، CHANGELOG و گزارش تست",
+    "اصلاح نمایش Artist Mapping: کیبورد فشرده یک‌ردیفه برای هر قانون تا همه قوانین دیده شوند",
+    "جداکننده چندآرتیست بعد از Mapping: در تگ Artist با & و در نام فایل با کاما",
+    "افزایش سقف نمایش قوانین Mapping و نمایش تعداد کل در منو",
+    "هماهنگ‌سازی نسخه 9.1.3 در /version، config.py، CHANGELOG و گزارش تست",
 ]
 UNRELEASED_COVER_FILE = DATA_DIR / "unreleased_track_cover.jpg"
 ADMIN_REGISTRY_FILE = DATA_DIR / "admin_registry.json"
@@ -330,7 +330,7 @@ def map_artist_value(artist_value: str, rules: list) -> tuple:
                 changed += 1
         else:
             output.append(part)
-    return " , ".join(output), changed
+    return " & ".join(output), changed
 
 
 def _poster_settings(user_id: int) -> dict:
@@ -396,15 +396,19 @@ def _poster_playnist_caption(artist: str, destination_url: str) -> str:
 
 
 def artist_mapping_keyboard(rows: list) -> InlineKeyboardMarkup:
+    """One compact row per rule so many mappings stay visible in Telegram."""
     keys = [[InlineKeyboardButton("➕ افزودن قانون", callback_data="artistmap:add")]]
-    for i, rule in enumerate(rows[:30]):
-        alias = str(rule.get("alias") or "")[:22]
-        canonical = str(rule.get("canonical") or "")[:22]
-        keys.append([InlineKeyboardButton(f"{alias} ← {canonical}", callback_data=f"artistmap:noop:{i}")])
+    for i, rule in enumerate(rows[:80]):
+        alias = str(rule.get("alias") or "")[:16]
+        canonical = str(rule.get("canonical") or "")[:16]
+        label = f"{i+1}. {alias}←{canonical}"
         keys.append([
-            InlineKeyboardButton("✏️ ویرایش", callback_data=f"artistmap:edit:{i}"),
-            InlineKeyboardButton("🗑 حذف", callback_data=f"artistmap:delete:{i}"),
+            InlineKeyboardButton(label, callback_data=f"artistmap:noop:{i}"),
+            InlineKeyboardButton("✏️", callback_data=f"artistmap:edit:{i}"),
+            InlineKeyboardButton("🗑", callback_data=f"artistmap:delete:{i}"),
         ])
+    if len(rows) > 80:
+        keys.append([InlineKeyboardButton(f"… و {len(rows) - 80} قانون دیگر", callback_data="artistmap:noop:0")])
     keys.append([InlineKeyboardButton("🔙 بازگشت به منوی آرشیو", callback_data="arch:menu")])
     return InlineKeyboardMarkup(keys)
 
@@ -413,7 +417,11 @@ def artist_mapping_menu_text(rows: list) -> str:
     if not rows:
         body = "هنوز قانونی ثبت نشده است."
     else:
-        body = "\n".join(f"{i+1}. «{r.get('alias')}»  ←  «{r.get('canonical')}»" for i, r in enumerate(rows))
+        body = "\n".join(
+            f"{i+1}. «{r.get('alias')}»  ←  «{r.get('canonical')}»"
+            for i, r in enumerate(rows)
+        )
+        body = f"مجموع قوانین: {len(rows)}\n\n" + body
     return "🎭 مدیریت نام‌های جایگزین آرتیست‌ها\n\n" + body
 
 
@@ -4556,9 +4564,13 @@ async def receive_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context.user_data.pop("artistmap_pending", None)
         screen = context.user_data.get("artistmap_screen")
         if screen:
-            await edit_user_screen(context, screen[0], screen[1],
+            new_mid = await edit_user_screen(
+                context, screen[0], screen[1],
                 "✅ قانون‌های Artist Mapping ذخیره شدند.\n\n" + artist_mapping_menu_text(rows),
-                artist_mapping_keyboard(rows))
+                artist_mapping_keyboard(rows),
+            )
+            if new_mid:
+                context.user_data["artistmap_screen"] = (screen[0], new_mid)
         try:
             await update.message.delete()
         except TelegramError:

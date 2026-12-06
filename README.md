@@ -1,12 +1,12 @@
-# Music Tag Bot v9.1.2
+# Music Tag Bot v9.1.3
 
-## v9.1.2 — Poster caption polish
+## v9.1.3 — Artist Mapping display + separators
 
-- Emojis (🖇️ / 🎵) outside hyperlinks; only the text is linked.
-- One blank line between Click to Join and Playnist.
-- Original photo still sent twice unchanged (from 9.1.1).
+- Mapping list shows all rules (compact one-row keyboard, total count).
+- After mapping, multi-artist **tag** uses ` & `; **filename** keeps comma separation.
+- Poster caption behavior from 9.1.2 unchanged.
 
-See `CHANGELOG_v9.1.2.md` and `TEST_REPORT_v9.1.2.md`.
+See `CHANGELOG_v9.1.3.md` and `TEST_REPORT_v9.1.3.md`.
 
 ## v9.0.0 — Configurable Audio Scanner + Auto Archive Processor
 - Configurable, persistent A/B duplicate threshold.
