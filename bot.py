@@ -25,7 +25,7 @@ import backup_store
 import album_media_group
 from io import BytesIO
 
-from PIL import Image, ImageDraw, ImageFont, ImageOps
+from PIL import Image
 
 from telegram import (
     Update,
@@ -242,14 +242,14 @@ ADMIN_IDS = _parse_admin_ids(os.getenv("ADMIN_IDS", ""))
 MAX_SIZE = 20 * 1024 * 1024
 DATA_DIR = Path(os.getenv("DATA_DIR", "data"))
 DEFAULTS_FILE = DATA_DIR / "user_defaults.json"
-VERSION = "v9.1.0"
+VERSION = "v9.1.1"
 VERSION_CHANGES = [
-    "افزودن Artist Mapping برای یکسان‌سازی نام آرتیست‌ها در Auto Archive؛ مستقل از Convert Artist آلبوم",
-    "افزودن دستور /poster برای ساخت دو پوستر Full Archive و Playnist با عکس و نام آرتیست",
-    "استفاده از Destination فعال همان کاربر برای لینک Click to Join؛ ذخیره و استفاده مجدد از لینک دعوت",
-    "افزودن ناوبری تمیز و دکمه بازگشت/بستن در تمام تب‌های Artist Mapping و Poster",
-    "هماهنگ‌سازی نسخه 9.1.0 در /version، config.py و فایل‌های انتشار",
-    "حفظ قابلیت‌ها و رفتارهای قبلی نسخه 9.0.2",
+    "اصلاح کامل /poster: عکس اصلی بدون هیچ ویرایش، برش، فیلتر یا رسم نوشته ارسال می‌شود",
+    "ارسال دو پیام تصویری جداگانه با همان عکس و دو Caption متفاوت (Full Archive و Playnist)",
+    "نام آرتیست در Caption اول به شکل هشتگ با _ و در Caption دوم Bold+Underline (HTML)",
+    "لینک Click to Join از Destination فعال همان کاربر؛ لینک ثابت Playnist به t.me/Nistplay",
+    "حذف وابستگی پوستر به فونت و Pillow برای رسم روی تصویر؛ حفظ Artist Mapping و قابلیت‌های قبلی",
+    "هماهنگ‌سازی نسخه 9.1.1 در /version، config.py، CHANGELOG و گزارش تست",
 ]
 UNRELEASED_COVER_FILE = DATA_DIR / "unreleased_track_cover.jpg"
 ADMIN_REGISTRY_FILE = DATA_DIR / "admin_registry.json"
@@ -364,89 +364,36 @@ async def get_destination_join_url(bot, user_id: int, destination: dict) -> str:
     return url
 
 
-def _poster_font(size: int, bold: bool = False):
-    bundled = Path(__file__).resolve().parent
-    candidates = [
-        str(bundled / ("FreeSansBold.ttf" if bold else "FreeSans.ttf")),
-        "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf" if bold else "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-    ]
-    for candidate in candidates:
-        try:
-            return ImageFont.truetype(candidate, size=size, layout_engine=ImageFont.Layout.RAQM)
-        except Exception:
-            try:
-                return ImageFont.truetype(candidate, size=size)
-            except Exception:
-                pass
-    return ImageFont.load_default()
+def _artist_hashtag(artist: str) -> str:
+    """Build a Telegram hashtag from artist name: spaces/non-word -> underscore."""
+    tag = re.sub(r"[^\w]+", "_", str(artist or "").strip(), flags=re.UNICODE)
+    tag = re.sub(r"_+", "_", tag).strip("_")
+    return f"#{tag}" if tag else "#"
 
 
-def _draw_centered(draw, xy, text, font, fill, direction=None):
-    kwargs = {}
-    if direction:
-        kwargs["direction"] = direction
-    box = draw.textbbox((0, 0), text, font=font, **kwargs)
-    width = box[2] - box[0]
-    draw.text((xy[0] - width / 2, xy[1]), text, font=font, fill=fill, **kwargs)
-    return width, box[3] - box[1]
-
-
-def create_artist_poster(photo_bytes: bytes, artist: str, playnist_variant: bool) -> bytes:
-    """Create a clean 4:5 archive poster from the supplied artist photo."""
-    import io
-    with Image.open(io.BytesIO(photo_bytes)) as source:
-        base = ImageOps.fit(source.convert("RGB"), (1080, 1350), method=Image.Resampling.LANCZOS, centering=(0.5, 0.42))
-    overlay = Image.new("RGBA", base.size, (0, 0, 0, 0))
-    od = ImageDraw.Draw(overlay)
-    for y in range(760, 1350):
-        alpha = int(15 + 220 * ((y - 760) / (1350 - 760)) ** 1.15)
-        od.line((0, y, 1080, y), fill=(8, 8, 16, alpha))
-    base = Image.alpha_composite(base.convert("RGBA"), overlay)
-    draw = ImageDraw.Draw(base)
-
-    draw.rounded_rectangle((430, 850, 650, 858), radius=4, fill=(177, 130, 255, 255))
-    heading_font = _poster_font(54, True)
-    artist_size = 66 if len(artist) < 20 else 48
-    artist_font = _poster_font(artist_size, playnist_variant)
-    link_font = _poster_font(35, True)
-    small_font = _poster_font(26, False)
-
-    draw.ellipse((230, 900, 284, 954), fill=(177, 130, 255, 255))
-    _draw_centered(draw, (257, 910), "100", _poster_font(23, True), (20, 14, 35, 255))
-    _draw_centered(draw, (575, 892), "Full Archive", heading_font, (255, 255, 255, 255))
-
-    display_artist = artist if playnist_variant else "#" + re.sub(r"[^\w]", "_", artist, flags=re.UNICODE).strip("_")
-    display_artist = re.sub(r"_+", "_", display_artist)
-    direction = "rtl" if re.search(r"[\u0600-\u06FF]", display_artist) else None
-    while artist_size > 26:
-        measure = draw.textbbox((0, 0), display_artist, font=artist_font, **({"direction": direction} if direction else {}))
-        if (measure[2] - measure[0]) <= 900:
-            break
-        artist_size -= 2
-        artist_font = _poster_font(artist_size, playnist_variant)
-    aw, ah = _draw_centered(draw, (540, 1000), display_artist, artist_font, (255, 255, 255, 255), direction)
-    if playnist_variant:
-        yline = 1000 + ah + 7
-        draw.line((540 - aw / 2, yline, 540 + aw / 2, yline), fill=(255, 255, 255, 255), width=4)
-
-    draw.line((300, 1150, 345, 1150), fill=(177, 130, 255, 255), width=7)
-    draw.line((330, 1137, 345, 1150, 330, 1163), fill=(177, 130, 255, 255), width=7)
-    _draw_centered(draw, (650, 1128), "Click to Join", link_font, (255, 255, 255, 255))
-    draw.ellipse((306, 1225, 321, 1240), fill=(177, 130, 255, 255))
-    draw.line((319, 1228, 338, 1210), fill=(177, 130, 255, 255), width=5)
-    _draw_centered(draw, (650, 1210), "Playnist", link_font, (255, 255, 255, 255))
-    _draw_centered(draw, (540, 1300), "MUSIC ARCHIVE", small_font, (190, 185, 205, 255))
-
-    out = io.BytesIO()
-    base.convert("RGB").save(out, format="JPEG", quality=93, optimize=True)
-    return out.getvalue()
-
-
-def _poster_caption(destination_url: str) -> str:
+def _poster_full_archive_caption(artist: str, destination_url: str) -> str:
+    """Caption for Full Archive output: hashtag artist, linked Click to Join + Playnist."""
+    hashtag = html_module.escape(_artist_hashtag(artist))
+    dest = html_module.escape(destination_url, quote=True)
+    play = html_module.escape(PLAYNIST_URL, quote=True)
     return (
-        f'<a href="{html_module.escape(destination_url, quote=True)}">🖇️ Click to Join</a>\n'
-        f'<a href="{html_module.escape(PLAYNIST_URL, quote=True)}">🎵 Playnist</a>'
+        "💯 Full Archive\n\n"
+        f"{hashtag}\n\n"
+        f'<a href="{dest}">🖇️ Click to Join</a>\n'
+        f'<a href="{play}">🎵 Playnist</a>'
+    )
+
+
+def _poster_playnist_caption(artist: str, destination_url: str) -> str:
+    """Caption for Playnist output: bold+underline artist name, linked Click to Join + Playnist."""
+    name = html_module.escape(str(artist or "").strip())
+    dest = html_module.escape(destination_url, quote=True)
+    play = html_module.escape(PLAYNIST_URL, quote=True)
+    return (
+        "💯 Full Archive\n\n"
+        f"<b><u>{name}</u></b>\n\n"
+        f'<a href="{dest}">🖇️ Click to Join</a>\n'
+        f'<a href="{play}">🎵 Playnist</a>'
     )
 
 
@@ -490,29 +437,50 @@ async def edit_user_screen(context, chat_id: int, message_id: int, text: str, re
 
 
 async def finish_poster_generation(context, chat_id: int, user_id: int, artist: str, destination_url: str):
+    """Send the original photo twice with two different captions. No image editing."""
     session = context.user_data.get("poster_session") or {}
+    photo_file_id = session.get("photo_file_id")
     photo_bytes = session.get("photo")
-    if not photo_bytes:
+    if not photo_file_id and not photo_bytes:
         raise RuntimeError("عکس پوستر در نشست فعلی پیدا نشد.")
-    full_bytes = create_artist_poster(photo_bytes, artist, False)
-    playnist_bytes = create_artist_poster(photo_bytes, artist, True)
-    caption = _poster_caption(destination_url)
-    first = BytesIO(full_bytes)
-    first.name = "Full_Archive_Poster.jpg"
+
+    full_caption = _poster_full_archive_caption(artist, destination_url)
+    playnist_caption = _poster_playnist_caption(artist, destination_url)
+
+    # Prefer original Telegram file_id so the photo is bit-identical to what the user sent.
+    if photo_file_id:
+        photo_payload = photo_file_id
+    else:
+        buf = BytesIO(photo_bytes)
+        buf.name = "artist_photo.jpg"
+        photo_payload = buf
+
     await context.bot.send_photo(
-        chat_id=chat_id, photo=first, caption=caption, parse_mode=ParseMode.HTML
+        chat_id=chat_id,
+        photo=photo_payload,
+        caption=full_caption,
+        parse_mode=ParseMode.HTML,
     )
-    second = BytesIO(playnist_bytes)
-    second.name = "Playnist_Poster.jpg"
+    # Second send: if we used BytesIO, recreate buffer (first send may have consumed it)
+    if photo_file_id:
+        photo_payload2 = photo_file_id
+    else:
+        buf2 = BytesIO(photo_bytes)
+        buf2.name = "artist_photo.jpg"
+        photo_payload2 = buf2
     await context.bot.send_photo(
-        chat_id=chat_id, photo=second, caption=caption, parse_mode=ParseMode.HTML
+        chat_id=chat_id,
+        photo=photo_payload2,
+        caption=playnist_caption,
+        parse_mode=ParseMode.HTML,
     )
+
     screen = context.user_data.get("poster_screen")
     if screen:
         await edit_user_screen(
             context, screen[0], screen[1],
-            f"✅ دو پوستر برای «{artist}» ساخته و ارسال شد.\n\n"
-            "لینک‌های Click to Join و Playnist در کپشن هر دو تصویر قابل کلیک هستند.",
+            f"✅ دو پیام تصویری برای «{artist}» با همان عکس اصلی ارسال شد.\n\n"
+            "تمام نوشته‌ها و لینک‌ها فقط در Caption هستند؛ عکس دست‌کاری نشده است.",
             None,
         )
     context.user_data["waiting"] = None
@@ -4326,7 +4294,9 @@ async def receive_picture(update: Update, context: ContextTypes.DEFAULT_TYPE):
             import io
             with Image.open(io.BytesIO(raw)) as im:
                 im.verify()
-            context.user_data["poster_session"] = {"photo": raw}
+            # Prefer Telegram file_id so the original photo is resent unchanged.
+            file_id = photo.file_id if photo else (document.file_id if document else None)
+            context.user_data["poster_session"] = {"photo": raw, "photo_file_id": file_id}
             context.user_data["waiting"] = "poster_artist"
             screen = context.user_data.get("poster_screen")
             if screen:
@@ -5597,7 +5567,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 context.user_data["waiting"] = None
             context.user_data.pop("poster_session", None)
             context.user_data.pop("poster_screen", None)
-            await safe_edit_message_text(query.message, "تب پوستر بسته شد.", reply_markup=None)
+            await safe_edit_message_text(query.message, "فرایند پوستر بسته شد.", reply_markup=None)
             return
 
     # ---------- Archive Roulette (v8.3.2) ----------
