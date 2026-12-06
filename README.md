@@ -1,4 +1,16 @@
-# Music Tag Bot v9.0.0
+# Music Tag Bot v9.1.0
+
+## v9.1.0 — Artist Mapping + Poster Generator
+- Added persistent per-user Artist Mapping for Auto Archive only. Exact artist components are matched case-insensitively and replaced with the exact canonical spelling.
+- Mapping runs after source retrieval and before Default Tags; filenames are then generated from final tags.
+- Added `/poster`: submit one artist photo and name to receive Full Archive and Playnist poster images.
+- Poster join links use the current user's active Destination. Public channels use their public URL; private channels reuse a cached invite link or request a manual link if Telegram cannot create one.
+- Artist Mapping and Poster screens replace their previous prompt and provide Back / Close controls.
+- `/version`, runtime version, config version, and release notes are synchronized to v9.1.0.
+
+See `CHANGELOG_v9.1.0.md` and `TEST_REPORT_v9.1.0.md`.
+
+---
 
 ## v9.0.0 — Configurable Audio Scanner + Auto Archive Processor
 - Configurable, persistent A/B duplicate threshold.

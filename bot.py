@@ -25,7 +25,7 @@ import backup_store
 import album_media_group
 from io import BytesIO
 
-from PIL import Image
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from telegram import (
     Update,
@@ -242,18 +242,14 @@ ADMIN_IDS = _parse_admin_ids(os.getenv("ADMIN_IDS", ""))
 MAX_SIZE = 20 * 1024 * 1024
 DATA_DIR = Path(os.getenv("DATA_DIR", "data"))
 DEFAULTS_FILE = DATA_DIR / "user_defaults.json"
-VERSION = "v9.0.1"
+VERSION = "v9.1.0"
 VERSION_CHANGES = [
-    "ارسال کاور آهنگ به‌عنوان thumbnail تلگرام در آرشیو خودکار",
-    "افزودن دکمه‌های Reset Source 1/2 Counter با انیمیشن و پاک‌سازی مستقل سوابق شمارش",
-    "افزودن کانال Source جداگانه با دستور /addsource برای Media Group",
-    "دستور /sources و نمایش Source در /channelstatus",
-    "Media Group فقط از کانال Source استفاده می‌کند؛ Channel 1/2 بدون تغییر",
-    "رفع ناوبری منوی Tags و Default Tags (حذف منوی قبلی هنگام رفتن به تب جدید)",
-    "رفع منوی Unreleased Track: حذف منو و بازگشت صحیح در هر سه گزینه",
-    "Audio Scanner A/B: آستانه تشخیص تکراری قابل تنظیم و ذخیره‌شونده",
-    "Auto Archive Processor: پردازش ترتیبی، اعمال Default Tags و گزارش مستقل خطاها",
-    "Other Album: محافظت از Album و Track Number و Album Artist؛ Year و Disc Number از پیش‌فرض‌ها",
+    "افزودن Artist Mapping برای یکسان‌سازی نام آرتیست‌ها در Auto Archive؛ مستقل از Convert Artist آلبوم",
+    "افزودن دستور /poster برای ساخت دو پوستر Full Archive و Playnist با عکس و نام آرتیست",
+    "استفاده از Destination فعال همان کاربر برای لینک Click to Join؛ ذخیره و استفاده مجدد از لینک دعوت",
+    "افزودن ناوبری تمیز و دکمه بازگشت/بستن در تمام تب‌های Artist Mapping و Poster",
+    "هماهنگ‌سازی نسخه 9.1.0 در /version، config.py و فایل‌های انتشار",
+    "حفظ قابلیت‌ها و رفتارهای قبلی نسخه 9.0.2",
 ]
 UNRELEASED_COVER_FILE = DATA_DIR / "unreleased_track_cover.jpg"
 ADMIN_REGISTRY_FILE = DATA_DIR / "admin_registry.json"
@@ -263,6 +259,265 @@ AF_CHANNELS_FILE = DATA_DIR / "auto_forward_channels.json"
 HIDDEN_M9_FILE = DATA_DIR / "hidden_m9.json"
 STATS_FILE_HINT = DATA_DIR / "statistics.json"
 BOT_STARTED_AT = time.time()
+
+ARTIST_MAPPING_FILE = DATA_DIR / "artist_mappings.json"
+POSTER_SETTINGS_FILE = DATA_DIR / "poster_settings.json"
+PLAYNIST_URL = "https://t.me/Nistplay"
+
+
+def _load_json_store(path: Path) -> dict:
+    try:
+        if path.exists():
+            value = json.loads(path.read_text(encoding="utf-8"))
+            return value if isinstance(value, dict) else {}
+    except Exception as exc:
+        print(f"JSON store read error ({path.name}):", repr(exc))
+    return {}
+
+
+def _save_json_store(path: Path, value: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def load_artist_mappings(user_id: int) -> list:
+    rows = _load_json_store(ARTIST_MAPPING_FILE).get(str(user_id), [])
+    return rows if isinstance(rows, list) else []
+
+
+def save_artist_mappings(user_id: int, rows: list) -> None:
+    store = _load_json_store(ARTIST_MAPPING_FILE)
+    store[str(user_id)] = rows
+    _save_json_store(ARTIST_MAPPING_FILE, store)
+
+
+def _mapping_key(value: str) -> str:
+    return re.sub(r"\s+", " ", str(value or "").strip()).casefold()
+
+
+def parse_artist_aliases(value: str) -> list:
+    raw = re.split(r"[\n,;|]+", str(value or ""))
+    result, seen = [], set()
+    for part in raw:
+        name = re.sub(r"\s+", " ", part).strip()
+        key = _mapping_key(name)
+        if name and key and key not in seen:
+            seen.add(key)
+            result.append(name)
+    return result
+
+
+def map_artist_value(artist_value: str, rules: list) -> tuple:
+    """Map complete artist components only; unmatched names remain unchanged."""
+    if not artist_value or artist_value == "—":
+        return artist_value, 0
+    lookup = {}
+    for rule in rules or []:
+        alias = str(rule.get("alias") or "").strip()
+        canonical = str(rule.get("canonical") or "").strip()
+        if alias and canonical:
+            lookup[_mapping_key(alias)] = canonical
+    parts = split_artists(str(artist_value))
+    if not parts:
+        parts = [str(artist_value).strip()]
+    changed = 0
+    output = []
+    for part in parts:
+        replacement = lookup.get(_mapping_key(part))
+        if replacement is not None:
+            output.append(replacement)
+            if part != replacement:
+                changed += 1
+        else:
+            output.append(part)
+    return " , ".join(output), changed
+
+
+def _poster_settings(user_id: int) -> dict:
+    return _load_json_store(POSTER_SETTINGS_FILE).get(str(user_id), {}) or {}
+
+
+def _save_poster_settings(user_id: int, settings: dict) -> None:
+    store = _load_json_store(POSTER_SETTINGS_FILE)
+    store[str(user_id)] = settings
+    _save_json_store(POSTER_SETTINGS_FILE, store)
+
+
+async def get_destination_join_url(bot, user_id: int, destination: dict) -> str:
+    """Use public channel URL or a cached private invite for this user's active destination."""
+    chat_id = int(destination["chat_id"])
+    username = str(destination.get("username") or "").lstrip("@").strip()
+    if username:
+        return f"https://t.me/{username}"
+    settings = _poster_settings(user_id)
+    cache = settings.get("invite_cache") or {}
+    cached = cache.get(str(chat_id))
+    if cached and str(cached).startswith("https://t.me/"):
+        return cached
+    invite = await bot.create_chat_invite_link(chat_id=chat_id, name="Music Tag Bot Poster")
+    url = invite.invite_link
+    cache[str(chat_id)] = url
+    settings["invite_cache"] = cache
+    _save_poster_settings(user_id, settings)
+    return url
+
+
+def _poster_font(size: int, bold: bool = False):
+    bundled = Path(__file__).resolve().parent
+    candidates = [
+        str(bundled / ("FreeSansBold.ttf" if bold else "FreeSans.ttf")),
+        "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf" if bold else "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    ]
+    for candidate in candidates:
+        try:
+            return ImageFont.truetype(candidate, size=size, layout_engine=ImageFont.Layout.RAQM)
+        except Exception:
+            try:
+                return ImageFont.truetype(candidate, size=size)
+            except Exception:
+                pass
+    return ImageFont.load_default()
+
+
+def _draw_centered(draw, xy, text, font, fill, direction=None):
+    kwargs = {}
+    if direction:
+        kwargs["direction"] = direction
+    box = draw.textbbox((0, 0), text, font=font, **kwargs)
+    width = box[2] - box[0]
+    draw.text((xy[0] - width / 2, xy[1]), text, font=font, fill=fill, **kwargs)
+    return width, box[3] - box[1]
+
+
+def create_artist_poster(photo_bytes: bytes, artist: str, playnist_variant: bool) -> bytes:
+    """Create a clean 4:5 archive poster from the supplied artist photo."""
+    import io
+    with Image.open(io.BytesIO(photo_bytes)) as source:
+        base = ImageOps.fit(source.convert("RGB"), (1080, 1350), method=Image.Resampling.LANCZOS, centering=(0.5, 0.42))
+    overlay = Image.new("RGBA", base.size, (0, 0, 0, 0))
+    od = ImageDraw.Draw(overlay)
+    for y in range(760, 1350):
+        alpha = int(15 + 220 * ((y - 760) / (1350 - 760)) ** 1.15)
+        od.line((0, y, 1080, y), fill=(8, 8, 16, alpha))
+    base = Image.alpha_composite(base.convert("RGBA"), overlay)
+    draw = ImageDraw.Draw(base)
+
+    draw.rounded_rectangle((430, 850, 650, 858), radius=4, fill=(177, 130, 255, 255))
+    heading_font = _poster_font(54, True)
+    artist_size = 66 if len(artist) < 20 else 48
+    artist_font = _poster_font(artist_size, playnist_variant)
+    link_font = _poster_font(35, True)
+    small_font = _poster_font(26, False)
+
+    draw.ellipse((230, 900, 284, 954), fill=(177, 130, 255, 255))
+    _draw_centered(draw, (257, 910), "100", _poster_font(23, True), (20, 14, 35, 255))
+    _draw_centered(draw, (575, 892), "Full Archive", heading_font, (255, 255, 255, 255))
+
+    display_artist = artist if playnist_variant else "#" + re.sub(r"[^\w]", "_", artist, flags=re.UNICODE).strip("_")
+    display_artist = re.sub(r"_+", "_", display_artist)
+    direction = "rtl" if re.search(r"[\u0600-\u06FF]", display_artist) else None
+    while artist_size > 26:
+        measure = draw.textbbox((0, 0), display_artist, font=artist_font, **({"direction": direction} if direction else {}))
+        if (measure[2] - measure[0]) <= 900:
+            break
+        artist_size -= 2
+        artist_font = _poster_font(artist_size, playnist_variant)
+    aw, ah = _draw_centered(draw, (540, 1000), display_artist, artist_font, (255, 255, 255, 255), direction)
+    if playnist_variant:
+        yline = 1000 + ah + 7
+        draw.line((540 - aw / 2, yline, 540 + aw / 2, yline), fill=(255, 255, 255, 255), width=4)
+
+    draw.line((300, 1150, 345, 1150), fill=(177, 130, 255, 255), width=7)
+    draw.line((330, 1137, 345, 1150, 330, 1163), fill=(177, 130, 255, 255), width=7)
+    _draw_centered(draw, (650, 1128), "Click to Join", link_font, (255, 255, 255, 255))
+    draw.ellipse((306, 1225, 321, 1240), fill=(177, 130, 255, 255))
+    draw.line((319, 1228, 338, 1210), fill=(177, 130, 255, 255), width=5)
+    _draw_centered(draw, (650, 1210), "Playnist", link_font, (255, 255, 255, 255))
+    _draw_centered(draw, (540, 1300), "MUSIC ARCHIVE", small_font, (190, 185, 205, 255))
+
+    out = io.BytesIO()
+    base.convert("RGB").save(out, format="JPEG", quality=93, optimize=True)
+    return out.getvalue()
+
+
+def _poster_caption(destination_url: str) -> str:
+    return (
+        f'<a href="{html_module.escape(destination_url, quote=True)}">🖇️ Click to Join</a>\n'
+        f'<a href="{html_module.escape(PLAYNIST_URL, quote=True)}">🎵 Playnist</a>'
+    )
+
+
+def artist_mapping_keyboard(rows: list) -> InlineKeyboardMarkup:
+    keys = [[InlineKeyboardButton("➕ افزودن قانون", callback_data="artistmap:add")]]
+    for i, rule in enumerate(rows[:30]):
+        alias = str(rule.get("alias") or "")[:22]
+        canonical = str(rule.get("canonical") or "")[:22]
+        keys.append([InlineKeyboardButton(f"{alias} ← {canonical}", callback_data=f"artistmap:noop:{i}")])
+        keys.append([
+            InlineKeyboardButton("✏️ ویرایش", callback_data=f"artistmap:edit:{i}"),
+            InlineKeyboardButton("🗑 حذف", callback_data=f"artistmap:delete:{i}"),
+        ])
+    keys.append([InlineKeyboardButton("🔙 بازگشت به منوی آرشیو", callback_data="arch:menu")])
+    return InlineKeyboardMarkup(keys)
+
+
+def artist_mapping_menu_text(rows: list) -> str:
+    if not rows:
+        body = "هنوز قانونی ثبت نشده است."
+    else:
+        body = "\n".join(f"{i+1}. «{r.get('alias')}»  ←  «{r.get('canonical')}»" for i, r in enumerate(rows))
+    return "🎭 مدیریت نام‌های جایگزین آرتیست‌ها\n\n" + body
+
+
+def poster_close_keyboard():
+    return InlineKeyboardMarkup([[InlineKeyboardButton("✖️ بستن تنظیمات پوستر", callback_data="poster:close")]])
+
+
+async def edit_user_screen(context, chat_id: int, message_id: int, text: str, reply_markup=None):
+    try:
+        await context.bot.edit_message_text(chat_id=chat_id, message_id=message_id, text=text, reply_markup=reply_markup)
+    except TelegramError:
+        try:
+            sent = await context.bot.send_message(chat_id=chat_id, text=text, reply_markup=reply_markup)
+            return sent.message_id
+        except TelegramError:
+            return message_id
+    return message_id
+
+
+
+async def finish_poster_generation(context, chat_id: int, user_id: int, artist: str, destination_url: str):
+    session = context.user_data.get("poster_session") or {}
+    photo_bytes = session.get("photo")
+    if not photo_bytes:
+        raise RuntimeError("عکس پوستر در نشست فعلی پیدا نشد.")
+    full_bytes = create_artist_poster(photo_bytes, artist, False)
+    playnist_bytes = create_artist_poster(photo_bytes, artist, True)
+    caption = _poster_caption(destination_url)
+    first = BytesIO(full_bytes)
+    first.name = "Full_Archive_Poster.jpg"
+    await context.bot.send_photo(
+        chat_id=chat_id, photo=first, caption=caption, parse_mode=ParseMode.HTML
+    )
+    second = BytesIO(playnist_bytes)
+    second.name = "Playnist_Poster.jpg"
+    await context.bot.send_photo(
+        chat_id=chat_id, photo=second, caption=caption, parse_mode=ParseMode.HTML
+    )
+    screen = context.user_data.get("poster_screen")
+    if screen:
+        await edit_user_screen(
+            context, screen[0], screen[1],
+            f"✅ دو پوستر برای «{artist}» ساخته و ارسال شد.\n\n"
+            "لینک‌های Click to Join و Playnist در کپشن هر دو تصویر قابل کلیک هستند.",
+            None,
+        )
+    context.user_data["waiting"] = None
+    context.user_data.pop("poster_session", None)
+
 
 _mg_store = None
 
@@ -1946,6 +2201,22 @@ async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
 
 
+
+
+async def poster_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Start the one-command poster workflow."""
+    context.user_data["waiting"] = "poster_photo"
+    context.user_data["poster_session"] = {}
+    sent = await update.effective_message.reply_text(
+        "🖼 ساخت پوستر آرتیست\n\nعکس آرتیست را برایم بفرست.",
+        reply_markup=poster_close_keyboard(),
+    )
+    context.user_data["poster_screen"] = (sent.chat_id, sent.message_id)
+    try:
+        await update.effective_message.delete()
+    except TelegramError:
+        pass
+
 async def version_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     changes = "\n".join(f"• {item}" for item in VERSION_CHANGES)
     await update.message.reply_text(
@@ -2176,6 +2447,7 @@ def archive_keyboard(include_auto_resume=False):
     rows = [
         [InlineKeyboardButton("📥 دریافت Source A / B", callback_data="arch:review_menu")],
         [InlineKeyboardButton("🗂 مخزن کانال‌ها", callback_data="repo:menu")],
+        [InlineKeyboardButton("🎭 مدیریت نام‌های جایگزین آرتیست‌ها", callback_data="artistmap:menu")],
         [InlineKeyboardButton("🎧 Audio Scanner (A/B)", callback_data="ascan:menu")],
         [InlineKeyboardButton("🔍 Archive Self-Scan", callback_data="sscan:menu")],
         [InlineKeyboardButton("🩺 سلامت منابع A/B", callback_data="arch:health")],
@@ -2751,6 +3023,18 @@ async def auto_archive_worker(context, user_id: int, chat_id: int, status_messag
                     continue
                 mt_load(str(tmp_path))
                 MP3(str(tmp_path))
+
+                # Normalize complete Artist tag components before applying Default Tags.
+                mapping_rules = load_artist_mappings(user_id)
+                if mapping_rules:
+                    mapped_artist, mapping_count = map_artist_value(
+                        get_tags(str(tmp_path)).get("artist", ""), mapping_rules
+                    )
+                    if mapping_count:
+                        set_tag(str(tmp_path), "artist", mapped_artist)
+                        verified_artist = get_tags(str(tmp_path)).get("artist", "")
+                        if str(verified_artist or "").strip() != str(mapped_artist).strip():
+                            raise RuntimeError("ذخیره Artist Mapping در تگ Artist تأیید نشد؛ برای جلوگیری از ارسال با نام اشتباه، این آهنگ متوقف شد.")
 
                 defaults_bundle = get_user_defaults(user_id)
                 single_defaults = defaults_bundle.get("single") or {}
@@ -3446,6 +3730,11 @@ async def receive_audio(update: Update, context: ContextTypes.DEFAULT_TYPE):
     message = update.effective_message
     if message is None:
         return
+    if context.user_data.get("waiting") == "poster_photo":
+        doc = getattr(message, "document", None)
+        if doc and (getattr(doc, "mime_type", "") or "").startswith("image/"):
+            await receive_picture(update, context)
+            return
     # Prefer Telegram Audio (Music), then Document. Never crash on missing media.
     document, media_source, resolved_name = resolve_incoming_audio(message)
 
@@ -4012,6 +4301,55 @@ async def receive_audio(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def receive_picture(update: Update, context: ContextTypes.DEFAULT_TYPE):
     waiting = context.user_data.get("waiting")
+    if waiting == "poster_photo":
+        photo = update.effective_message.photo[-1] if update.effective_message.photo else None
+        document = update.effective_message.document
+        if photo:
+            tg_file = await context.bot.get_file(photo.file_id)
+        elif document and (document.mime_type or "").startswith("image/"):
+            tg_file = await context.bot.get_file(document.file_id)
+        else:
+            screen = context.user_data.get("poster_screen")
+            if screen:
+                await edit_user_screen(context, screen[0], screen[1],
+                    "❌ فایل تصویری معتبر نیست. لطفاً عکس را به‌صورت Photo یا فایل تصویر بفرست.",
+                    poster_close_keyboard())
+            try:
+                await update.effective_message.delete()
+            except TelegramError:
+                pass
+            return
+        try:
+            raw = bytes(await download_as_bytearray_retry(tg_file))
+            if len(raw) > 15 * 1024 * 1024:
+                raise ValueError("حجم تصویر بیش از ۱۵ مگابایت است.")
+            import io
+            with Image.open(io.BytesIO(raw)) as im:
+                im.verify()
+            context.user_data["poster_session"] = {"photo": raw}
+            context.user_data["waiting"] = "poster_artist"
+            screen = context.user_data.get("poster_screen")
+            if screen:
+                await edit_user_screen(context, screen[0], screen[1],
+                    "✅ عکس دریافت شد.\n\nحالا نام آرتیست را بفرست.",
+                    poster_close_keyboard())
+            try:
+                await update.effective_message.delete()
+            except TelegramError:
+                pass
+        except Exception as exc:
+            print("Poster image intake error:", repr(exc))
+            screen = context.user_data.get("poster_screen")
+            if screen:
+                await edit_user_screen(context, screen[0], screen[1],
+                    f"❌ دریافت تصویر ناموفق بود: {str(exc)[:180]}\nعکس دیگری بفرست.",
+                    poster_close_keyboard())
+            try:
+                await update.effective_message.delete()
+            except TelegramError:
+                pass
+        return
+
     if waiting == "unreleased_default_cover":
         photo = update.message.photo[-1] if update.message.photo else None
         document = update.message.document
@@ -4172,6 +4510,175 @@ async def receive_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     waiting = context.user_data.get("waiting")
+
+    # ---------- Artist Mapping input flow ----------
+    if waiting in ("artistmap_aliases", "artistmap_aliases_confirm"):
+        aliases = parse_artist_aliases(text)
+        if not aliases:
+            screen = context.user_data.get("artistmap_screen")
+            if screen:
+                await edit_user_screen(context, screen[0], screen[1],
+                    "❌ نام معتبری دریافت نشد. نام‌ها را دوباره بفرست؛ هر نام در یک خط.",
+                    InlineKeyboardMarkup([[InlineKeyboardButton("🔙 بازگشت", callback_data="artistmap:menu")]]))
+            try:
+                await update.message.delete()
+            except TelegramError:
+                pass
+            return
+        pending = context.user_data.get("artistmap_pending") or {"mode": "add"}
+        pending["aliases"] = aliases
+        context.user_data["artistmap_pending"] = pending
+        context.user_data["waiting"] = "artistmap_aliases_confirm"
+        screen = context.user_data.get("artistmap_screen")
+        if screen:
+            await edit_user_screen(context, screen[0], screen[1],
+                "نام‌های ورودی:\n" + "\n".join(f"• {x}" for x in aliases) +
+                "\n\nاین فهرست را تأیید می‌کنی؟",
+                InlineKeyboardMarkup([
+                    [InlineKeyboardButton("✅ تأیید", callback_data="artistmap:aliases_ok")],
+                    [InlineKeyboardButton("✏️ اصلاح فهرست", callback_data="artistmap:back_aliases")],
+                    [InlineKeyboardButton("🔙 بازگشت به مدیریت", callback_data="artistmap:menu")],
+                ]))
+        try:
+            await update.message.delete()
+        except TelegramError:
+            pass
+        return
+
+    if waiting == "artistmap_canonical":
+        canonical = re.sub(r"\s+", " ", text).strip()
+        pending = context.user_data.get("artistmap_pending") or {}
+        aliases = pending.get("aliases") or []
+        if not canonical or not aliases:
+            return
+        uid = update.effective_user.id if update.effective_user else 0
+        rows = load_artist_mappings(uid)
+        edit_index = pending.get("index") if pending.get("mode") == "edit" else None
+        if edit_index is not None and 0 <= int(edit_index) < len(rows):
+            rows.pop(int(edit_index))
+        conflicts = []
+        existing = {_mapping_key(r.get("alias")): str(r.get("canonical") or "") for r in rows}
+        for alias in aliases:
+            key = _mapping_key(alias)
+            if key in existing and _mapping_key(existing[key]) != _mapping_key(canonical):
+                conflicts.append(alias)
+        if conflicts:
+            screen = context.user_data.get("artistmap_screen")
+            if screen:
+                await edit_user_screen(context, screen[0], screen[1],
+                    "❌ تداخل در قوانین پیدا شد:\n" + "\n".join(f"• {x}" for x in conflicts) +
+                    "\nاین نام قبلاً به مقصد دیگری وصل شده است. نام‌ها را اصلاح کن یا قانون قبلی را حذف کن.",
+                    InlineKeyboardMarkup([[InlineKeyboardButton("🔙 اصلاح نام‌ها", callback_data="artistmap:back_aliases")],
+                                          [InlineKeyboardButton("🔙 منوی مدیریت", callback_data="artistmap:menu")]]))
+            context.user_data["waiting"] = "artistmap_aliases_confirm"
+            try:
+                await update.message.delete()
+            except TelegramError:
+                pass
+            return
+        for alias in aliases:
+            key = _mapping_key(alias)
+            # Same alias key and same canonical target is a duplicate; keep one rule.
+            if key in existing:
+                continue
+            rows.append({"alias": alias, "canonical": canonical})
+            existing[key] = canonical
+        save_artist_mappings(uid, rows)
+        context.user_data["waiting"] = None
+        context.user_data.pop("artistmap_pending", None)
+        screen = context.user_data.get("artistmap_screen")
+        if screen:
+            await edit_user_screen(context, screen[0], screen[1],
+                "✅ قانون‌های Artist Mapping ذخیره شدند.\n\n" + artist_mapping_menu_text(rows),
+                artist_mapping_keyboard(rows))
+        try:
+            await update.message.delete()
+        except TelegramError:
+            pass
+        return
+
+    # ---------- Poster text flow ----------
+    if waiting == "poster_artist":
+        artist = re.sub(r"\s+", " ", text).strip()
+        if not artist:
+            return
+        uid = update.effective_user.id if update.effective_user else 0
+        destination = channel_repo.get_repo_channel(DATA_DIR, uid, "dest")
+        screen = context.user_data.get("poster_screen")
+        if not destination or not destination.get("chat_id"):
+            context.user_data["waiting"] = None
+            if screen:
+                await edit_user_screen(context, screen[0], screen[1],
+                    "❌ Destination برای حساب تو تنظیم نشده است.\nابتدا در «مخزن کانال‌ها» مقصد را تنظیم کن و دوباره /poster را اجرا کن.",
+                    None)
+            context.user_data.pop("poster_session", None)
+            try:
+                await update.message.delete()
+            except TelegramError:
+                pass
+            return
+        context.user_data.setdefault("poster_session", {})["artist"] = artist
+        try:
+            destination_url = await get_destination_join_url(context.bot, uid, destination)
+        except Exception as exc:
+            print("Poster destination invite-link error:", repr(exc))
+            context.user_data["waiting"] = "poster_manual_link"
+            if screen:
+                await edit_user_screen(context, screen[0], screen[1],
+                    "⚠️ بات نتوانست لینک دعوت Destination فعلی را دریافت کند.\n\n"
+                    "لینک دعوت کانال مقصد را دستی بفرست تا روی هر دو پوستر قرار بدهم.",
+                    poster_close_keyboard())
+            try:
+                await update.message.delete()
+            except TelegramError:
+                pass
+            return
+        try:
+            await finish_poster_generation(context, update.effective_chat.id, uid, artist, destination_url)
+        except Exception as exc:
+            print("Poster generation error:", repr(exc))
+            context.user_data["waiting"] = None
+            if screen:
+                await edit_user_screen(context, screen[0], screen[1],
+                    f"❌ ساخت پوستر ناموفق بود: {str(exc)[:220]}",
+                    None)
+        try:
+            await update.message.delete()
+        except TelegramError:
+            pass
+        return
+
+    if waiting == "poster_manual_link":
+        link = text.strip()
+        if not re.match(r"^https://t\.me/(?:\+|joinchat/|[A-Za-z0-9_]{5,})", link):
+            screen = context.user_data.get("poster_screen")
+            if screen:
+                await edit_user_screen(context, screen[0], screen[1],
+                    "❌ لینک معتبر تلگرام نیست. لینک دعوت یا لینک عمومی کانال را بفرست.",
+                    poster_close_keyboard())
+            try:
+                await update.message.delete()
+            except TelegramError:
+                pass
+            return
+        session = context.user_data.get("poster_session") or {}
+        artist = session.get("artist") or ""
+        uid = update.effective_user.id if update.effective_user else 0
+        try:
+            await finish_poster_generation(context, update.effective_chat.id, uid, artist, link)
+        except Exception as exc:
+            print("Poster generation after manual URL error:", repr(exc))
+            context.user_data["waiting"] = None
+            screen = context.user_data.get("poster_screen")
+            if screen:
+                await edit_user_screen(context, screen[0], screen[1],
+                    f"❌ ساخت پوستر ناموفق بود: {str(exc)[:220]}", None)
+        try:
+            await update.message.delete()
+        except TelegramError:
+            pass
+        return
+
     if waiting == "admin_add_username":
         context.user_data["waiting"] = None
         if not is_owner(update.effective_user.id if update.effective_user else None):
@@ -5000,6 +5507,98 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         except TelegramError as callback_error:
             print("Callback acknowledgement warning:", repr(callback_error))
     path = context.user_data.get("path")
+
+
+    # ---------- Artist Mapping + Poster UI ----------
+    if isinstance(data, str) and data.startswith("artistmap:"):
+        uid = update.effective_user.id if update.effective_user else 0
+        rows = load_artist_mappings(uid)
+        if data == "artistmap:menu":
+            context.user_data["waiting"] = None
+            context.user_data.pop("artistmap_pending", None)
+            await safe_edit_message_text(
+                query.message, artist_mapping_menu_text(rows),
+                reply_markup=artist_mapping_keyboard(rows),
+            )
+            return
+        if data.startswith("artistmap:noop:"):
+            return
+        if data == "artistmap:add":
+            context.user_data["waiting"] = "artistmap_aliases"
+            context.user_data["artistmap_pending"] = {"mode": "add"}
+            context.user_data["artistmap_screen"] = (query.message.chat_id, query.message.message_id)
+            await safe_edit_message_text(
+                query.message,
+                "➕ افزودن Artist Mapping\n\nنام‌های جایگزین را بفرست؛ هر نام را در یک خط جداگانه بنویس. می‌توانی نام‌ها را با کاما هم جدا کنی.",
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 بازگشت", callback_data="artistmap:menu")]]),
+            )
+            return
+        if data.startswith("artistmap:edit:"):
+            try:
+                idx = int(data.rsplit(":", 1)[1])
+                old_rule = rows[idx]
+            except Exception:
+                await safe_edit_message_text(query.message, "این قانون دیگر وجود ندارد.",
+                    reply_markup=artist_mapping_keyboard(rows))
+                return
+            context.user_data["waiting"] = "artistmap_aliases"
+            context.user_data["artistmap_pending"] = {"mode": "edit", "index": idx}
+            context.user_data["artistmap_screen"] = (query.message.chat_id, query.message.message_id)
+            await safe_edit_message_text(
+                query.message,
+                f"✏️ ویرایش قانون\n\nنام جایگزین فعلی: {old_rule.get('alias')}\nنام اصلی فعلی: {old_rule.get('canonical')}\n\nنام جایگزین جدید را بفرست:",
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 بازگشت", callback_data="artistmap:menu")]]),
+            )
+            return
+        if data.startswith("artistmap:delete:"):
+            try:
+                idx = int(data.rsplit(":", 1)[1])
+                removed = rows.pop(idx)
+                save_artist_mappings(uid, rows)
+                await safe_edit_message_text(
+                    query.message,
+                    f"🗑 قانون «{removed.get('alias')}» حذف شد.\n\n" + artist_mapping_menu_text(rows),
+                    reply_markup=artist_mapping_keyboard(rows),
+                )
+            except Exception:
+                await safe_edit_message_text(query.message, "حذف این قانون انجام نشد.",
+                    reply_markup=artist_mapping_keyboard(rows))
+            return
+        if data == "artistmap:aliases_ok":
+            pending = context.user_data.get("artistmap_pending") or {}
+            aliases = pending.get("aliases") or []
+            if not aliases:
+                await safe_edit_message_text(query.message, "ابتدا نام جایگزین را وارد کن.",
+                    reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 بازگشت", callback_data="artistmap:menu")]]))
+                return
+            context.user_data["waiting"] = "artistmap_canonical"
+            await safe_edit_message_text(
+                query.message,
+                "نام‌های ورودی:\n" + "\n".join(f"• {x}" for x in aliases) +
+                "\n\nاین نام‌ها را به چه نام واحدی تبدیل کنم؟",
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 اصلاح نام‌های ورودی", callback_data="artistmap:back_aliases")]]),
+            )
+            return
+        if data == "artistmap:back_aliases":
+            context.user_data["waiting"] = "artistmap_aliases"
+            pending = context.user_data.get("artistmap_pending") or {}
+            context.user_data["artistmap_pending"] = pending
+            await safe_edit_message_text(
+                query.message, "نام‌های جایگزین را دوباره بفرست؛ هر نام در یک خط.",
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 بازگشت به مدیریت", callback_data="artistmap:menu")]]),
+            )
+            return
+        return
+
+    if isinstance(data, str) and data.startswith("poster:"):
+        if data == "poster:close":
+            waiting_now = context.user_data.get("waiting")
+            if isinstance(waiting_now, str) and waiting_now.startswith("poster_"):
+                context.user_data["waiting"] = None
+            context.user_data.pop("poster_session", None)
+            context.user_data.pop("poster_screen", None)
+            await safe_edit_message_text(query.message, "تب پوستر بسته شد.", reply_markup=None)
+            return
 
     # ---------- Archive Roulette (v8.3.2) ----------
     if isinstance(data, str) and data.startswith("arou:"):
@@ -9487,6 +10086,7 @@ def main():
             BotCommand("single", "🎧 فعال‌کردن حالت آهنگ تکی"),
             BotCommand("album", "💿 شروع حالت آلبوم"),
             BotCommand("archive", "📚 بازکردن آرشیو موسیقی"),
+            BotCommand("poster", "🖼️ ساخت پوستر آرتیست"),
             BotCommand("tag", "⚙️ تنظیم تگ‌های پیش‌فرض"),
             BotCommand("version", "ℹ️ نمایش نسخهٔ ربات"),
             BotCommand("unreleasedcover", "🖼️ مدیریت کاور Unreleased Track"),
@@ -9528,6 +10128,7 @@ def main():
     app.add_handler(CommandHandler("tag", tag_command))
     app.add_handler(CommandHandler("album", album_command))
     app.add_handler(CommandHandler("version", version_command))
+    app.add_handler(CommandHandler("poster", poster_command))
     app.add_handler(CommandHandler("admin", admin_command))
     app.add_handler(CommandHandler("M9", m9_command))
     app.add_handler(CommandHandler("m9", m9_command))
