@@ -242,14 +242,12 @@ ADMIN_IDS = _parse_admin_ids(os.getenv("ADMIN_IDS", ""))
 MAX_SIZE = 20 * 1024 * 1024
 DATA_DIR = Path(os.getenv("DATA_DIR", "data"))
 DEFAULTS_FILE = DATA_DIR / "user_defaults.json"
-VERSION = "v9.1.1"
+VERSION = "v9.1.2"
 VERSION_CHANGES = [
-    "اصلاح کامل /poster: عکس اصلی بدون هیچ ویرایش، برش، فیلتر یا رسم نوشته ارسال می‌شود",
-    "ارسال دو پیام تصویری جداگانه با همان عکس و دو Caption متفاوت (Full Archive و Playnist)",
-    "نام آرتیست در Caption اول به شکل هشتگ با _ و در Caption دوم Bold+Underline (HTML)",
-    "لینک Click to Join از Destination فعال همان کاربر؛ لینک ثابت Playnist به t.me/Nistplay",
-    "حذف وابستگی پوستر به فونت و Pillow برای رسم روی تصویر؛ حفظ Artist Mapping و قابلیت‌های قبلی",
-    "هماهنگ‌سازی نسخه 9.1.1 در /version، config.py، CHANGELOG و گزارش تست",
+    "اصلاح کپشن پوستر: ایموجی‌های 🖇️ و 🎵 خارج از لینک؛ فقط متن Click to Join و Playnist لینک‌دار",
+    "یک خط خالی عمدی بین Click to Join و Playnist",
+    "حفظ ارسال عکس اصلی بدون دست‌کاری و ساختار دو خروجی Full Archive / Playnist از 9.1.1",
+    "هماهنگ‌سازی نسخه 9.1.2 در /version، config.py، CHANGELOG و گزارش تست",
 ]
 UNRELEASED_COVER_FILE = DATA_DIR / "unreleased_track_cover.jpg"
 ADMIN_REGISTRY_FILE = DATA_DIR / "admin_registry.json"
@@ -372,28 +370,28 @@ def _artist_hashtag(artist: str) -> str:
 
 
 def _poster_full_archive_caption(artist: str, destination_url: str) -> str:
-    """Caption for Full Archive output: hashtag artist, linked Click to Join + Playnist."""
+    """Caption for Full Archive: hashtag artist; emoji outside links; blank line between links."""
     hashtag = html_module.escape(_artist_hashtag(artist))
     dest = html_module.escape(destination_url, quote=True)
     play = html_module.escape(PLAYNIST_URL, quote=True)
     return (
         "💯 Full Archive\n\n"
         f"{hashtag}\n\n"
-        f'<a href="{dest}">🖇️ Click to Join</a>\n'
-        f'<a href="{play}">🎵 Playnist</a>'
+        f'🖇️ <a href="{dest}">Click to Join</a>\n\n'
+        f'🎵 <a href="{play}">Playnist</a>'
     )
 
 
 def _poster_playnist_caption(artist: str, destination_url: str) -> str:
-    """Caption for Playnist output: bold+underline artist name, linked Click to Join + Playnist."""
+    """Caption for Playnist: bold+underline artist; emoji outside links; blank line between links."""
     name = html_module.escape(str(artist or "").strip())
     dest = html_module.escape(destination_url, quote=True)
     play = html_module.escape(PLAYNIST_URL, quote=True)
     return (
         "💯 Full Archive\n\n"
         f"<b><u>{name}</u></b>\n\n"
-        f'<a href="{dest}">🖇️ Click to Join</a>\n'
-        f'<a href="{play}">🎵 Playnist</a>'
+        f'🖇️ <a href="{dest}">Click to Join</a>\n\n'
+        f'🎵 <a href="{play}">Playnist</a>'
     )
 
 

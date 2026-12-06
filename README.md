@@ -1,14 +1,12 @@
-# Music Tag Bot v9.1.1
+# Music Tag Bot v9.1.2
 
-## v9.1.1 — Poster caption-only fix
+## v9.1.2 — Poster caption polish
 
-- `/poster` now sends the **original photo unchanged** twice (no crop, resize, overlay, or drawn text).
-- Two captions only: Full Archive (artist as `#Hashtag_Name`) and Playnist (artist as bold+underline HTML).
-- Click to Join → user active Destination; Playnist → `https://t.me/Nistplay`.
-- Artist Mapping and all prior Auto Archive / Album features preserved.
-- Flat release package; obsolete changelogs, test reports, fonts, and old tests removed.
+- Emojis (🖇️ / 🎵) outside hyperlinks; only the text is linked.
+- One blank line between Click to Join and Playnist.
+- Original photo still sent twice unchanged (from 9.1.1).
 
-See `CHANGELOG_v9.1.1.md` and `TEST_REPORT_v9.1.1.md`.
+See `CHANGELOG_v9.1.2.md` and `TEST_REPORT_v9.1.2.md`.
 
 ## v9.0.0 — Configurable Audio Scanner + Auto Archive Processor
 - Configurable, persistent A/B duplicate threshold.
