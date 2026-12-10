@@ -44,7 +44,7 @@ def partition_album_sizes(n: int) -> List[int]:
     if n <= 3:
         return [n]
     if n == 11:
-        return [4, 7]
+        return [7, 4]
     sizes: List[int] = []
     remaining = n
     while remaining > 0:
@@ -332,7 +332,7 @@ def verify_partition_examples() -> List[str]:
     """Return list of failure messages; empty means all required examples pass."""
     expected = {
         2: [2], 3: [3], 4: [4], 5: [5], 6: [6], 7: [7], 8: [8], 9: [9], 10: [10],
-        11: [4, 7], 12: [8, 4], 13: [9, 4], 14: [10, 4], 15: [10, 5],
+        11: [7, 4], 12: [8, 4], 13: [9, 4], 14: [10, 4], 15: [10, 5],
         16: [10, 6], 17: [10, 7], 18: [10, 8], 19: [10, 9], 20: [10, 10],
         21: [10, 7, 4], 22: [10, 8, 4], 23: [10, 9, 4], 24: [10, 10, 4],
         25: [10, 10, 5], 26: [10, 10, 6], 27: [10, 10, 7], 28: [10, 10, 8],
