@@ -242,9 +242,9 @@ ADMIN_IDS = _parse_admin_ids(os.getenv("ADMIN_IDS", ""))
 MAX_SIZE = 20 * 1024 * 1024
 DATA_DIR = Path(os.getenv("DATA_DIR", "data"))
 DEFAULTS_FILE = DATA_DIR / "user_defaults.json"
-VERSION = "v9.2.0"
+VERSION = "v9.2.1"
 VERSION_CHANGES = [
-    "افزودن Dynamic Auto Forward با ثبت حداکثر ۸ آرشیو هنرمند",
+    "تکمیل مدیریت Dynamic Auto Forward: نمایش در منوی دستورات، حذف آرشیو و ثبت بدون سقف ثابت",
     "تشخیص دقیق مقصد هنرمندان اصلی آلبوم و مقصد مهمان‌ها به‌صورت ترک‌به‌ترک",
     "بازطراحی منوی Auto Forward آلبوم و انتقال انتخاب ترک‌ها به منوی جداگانه با دکمه Back",
     "اصلاح ترتیب Media Group برای آلبوم ۱۱ آهنگی به ۷ + ۴",
@@ -5483,7 +5483,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     data = query.data or ""
     # Defer answer for handlers that may need show_alert (add/replace/delete).
     # Telegram allows only one answerCallbackQuery per callback.
-    needs_deferred_answer = isinstance(data, str) and data.startswith(("add:", "replace:", "delete:"))
+    needs_deferred_answer = isinstance(data, str) and data.startswith(("add:", "replace:", "delete:", "dynamicaf:"))
     if not needs_deferred_answer:
         try:
             await query.answer()
@@ -5491,6 +5491,63 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             print("Callback acknowledgement warning:", repr(callback_error))
     path = context.user_data.get("path")
 
+    # ---------- Dynamic Auto Forward archive management ----------
+    if isinstance(data, str) and data.startswith("dynamicaf:"):
+        uid = update.effective_user.id if update.effective_user else 0
+        if not can_auto_forward(uid):
+            await query.answer("اجازه مدیریت Dynamic AF را نداری.", show_alert=True)
+            return
+        if data.startswith("dynamicaf:askdel:"):
+            await query.answer()
+            try:
+                chat_id = int(data.rsplit(":", 1)[1])
+            except ValueError:
+                await query.answer("شناسه آرشیو نامعتبر است.", show_alert=True)
+                return
+            entry = next((x for x in dynamic_af_channels(uid) if int(x.get("chat_id", 0)) == chat_id), None)
+            if not entry:
+                await query.answer("این آرشیو قبلاً حذف شده است.", show_alert=True)
+                return
+            await safe_edit_message_text(
+                query.message,
+                f"⚠️ آرشیو «{entry.get('artist', 'نامشخص')}» از فهرست Dynamic AF حذف شود؟",
+                reply_markup=InlineKeyboardMarkup([
+                    [InlineKeyboardButton("🗑 بله، حذف شود", callback_data=f"dynamicaf:delete:{chat_id}")],
+                    [InlineKeyboardButton("↩️ انصراف", callback_data="dynamicaf:menu")],
+                ]),
+            )
+            return
+        if data.startswith("dynamicaf:delete:"):
+            try:
+                chat_id = int(data.rsplit(":", 1)[1])
+            except ValueError:
+                await query.answer("شناسه آرشیو نامعتبر است.", show_alert=True)
+                return
+            store = load_dynamic_af_data()
+            entries = store.get(str(uid), [])
+            kept = [x for x in entries if int(x.get("chat_id", 0)) != chat_id]
+            if len(kept) == len(entries):
+                await query.answer("این آرشیو دیگر در فهرست نیست.", show_alert=True)
+            else:
+                store[str(uid)] = kept
+                save_dynamic_af_data(store)
+                await query.answer("آرشیو حذف شد.")
+            channels = dynamic_af_channels(uid)
+            await safe_edit_message_text(
+                query.message,
+                dynamic_af_management_text(channels),
+                reply_markup=dynamic_af_management_keyboard(channels),
+            )
+            return
+        if data == "dynamicaf:menu":
+            await query.answer()
+            channels = dynamic_af_channels(uid)
+            await safe_edit_message_text(
+                query.message,
+                dynamic_af_management_text(channels),
+                reply_markup=dynamic_af_management_keyboard(channels),
+            )
+            return
 
     # ---------- Artist Mapping + Poster UI ----------
     if isinstance(data, str) and data.startswith("artistmap:"):
@@ -9410,7 +9467,6 @@ def af_channel_label(context: ContextTypes.DEFAULT_TYPE, slot: str, user_id: Opt
 
 # ==================== Dynamic Auto Forward ====================
 DYNAMIC_AF_REQUEST_ID = 20
-MAX_DYNAMIC_AF_CHANNELS = 8
 
 
 def load_dynamic_af_data() -> dict:
@@ -9484,6 +9540,45 @@ def af_destination_label(context, key: str, user_id: Optional[int] = None) -> st
     return af_channel_label(context, key, user_id)
 
 
+def dynamic_af_management_keyboard(channels: list) -> InlineKeyboardMarkup:
+    rows = []
+    for ch in channels:
+        artist = str(ch.get("artist") or "Archive")
+        chat_id = int(ch.get("chat_id"))
+        rows.append([InlineKeyboardButton(
+            f"🗑 حذف {artist}"[:60],
+            callback_data=f"dynamicaf:askdel:{chat_id}",
+        )])
+    return InlineKeyboardMarkup(rows) if rows else None
+
+
+def dynamic_af_picker_keyboard() -> ReplyKeyboardMarkup:
+    request = KeyboardButtonRequestChat(
+        request_id=DYNAMIC_AF_REQUEST_ID,
+        chat_is_channel=True,
+        request_title=True,
+        request_username=True,
+    )
+    return ReplyKeyboardMarkup(
+        [[KeyboardButton("➕ افزودن کانال", request_chat=request)],
+         [KeyboardButton("❌ لغو")]],
+        resize_keyboard=True,
+        one_time_keyboard=False,
+        is_persistent=True,
+    )
+
+
+def dynamic_af_management_text(channels: list) -> str:
+    lines = ["✨ Dynamic Auto Forward", "", "آرشیوهای ثبت‌شده:"]
+    if channels:
+        lines.extend(f"{i}. {x['artist']}" for i, x in enumerate(channels, 1))
+        lines.append("\nبرای حذف هر آرشیو، دکمهٔ حذف همان هنرمند را بزن.")
+    else:
+        lines.append("هنوز آرشیوی ثبت نشده است.")
+    lines.append("\nبرای افزودن آرشیو جدید، دکمهٔ «افزودن کانال» را بزن.")
+    return "\n".join(lines)
+
+
 async def dynamicaf_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     message = update.effective_message
@@ -9493,33 +9588,14 @@ async def dynamicaf_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await message.reply_text("🔒 فقط مالک یا ادمین Auto Forward می‌تواند آرشیوهای Dynamic AF را مدیریت کند.")
         return
     channels = dynamic_af_channels(user.id)
-    lines = ["✨ Dynamic Auto Forward", "", "آرشیوهای ثبت‌شده:"]
-    if channels:
-        lines.extend(f"{i}. {x['artist']}" for i, x in enumerate(channels, 1))
-    else:
-        lines.append("هنوز آرشیوی ثبت نشده است.")
-    if len(channels) >= MAX_DYNAMIC_AF_CHANNELS:
-        context.user_data["waiting"] = None
-        lines.append(f"\nظرفیت ثبت آرشیوها تکمیل است ({MAX_DYNAMIC_AF_CHANNELS}/{MAX_DYNAMIC_AF_CHANNELS}).")
-        await message.reply_text("\n".join(lines),
-                                 reply_markup=ReplyKeyboardMarkup([[KeyboardButton("❌ لغو")]], resize_keyboard=True))
-        return
-    request = KeyboardButtonRequestChat(
-        request_id=DYNAMIC_AF_REQUEST_ID,
-        chat_is_channel=True,
-        request_title=True,
-        request_username=True,
-    )
     context.user_data["waiting"] = "set_dynamic_af_channel"
     await message.reply_text(
-        "\n".join(lines) + "\n\nبرای افزودن آرشیو، کانال را از انتخاب‌گر رسمی تلگرام انتخاب کن.",
-        reply_markup=ReplyKeyboardMarkup(
-            [[KeyboardButton("➕ افزودن کانال", request_chat=request)],
-             [KeyboardButton("❌ لغو")]],
-            resize_keyboard=True,
-            one_time_keyboard=False,
-            is_persistent=True,
-        ),
+        dynamic_af_management_text(channels),
+        reply_markup=dynamic_af_management_keyboard(channels),
+    )
+    await message.reply_text(
+        "از دکمهٔ زیر برای افزودن کانال استفاده کن؛ برای پایان «لغو» را بزن.",
+        reply_markup=dynamic_af_picker_keyboard(),
     )
 
 
@@ -9652,9 +9728,6 @@ async def receive_chat_shared(update: Update, context: ContextTypes.DEFAULT_TYPE
             if any(_dynamic_artist_match(x.get("artist", ""), artist_name) for x in entries):
                 await message.reply_text(f"برای هنرمند «{artist_name}» قبلاً آرشیو ثبت شده است.")
                 return
-            if len(entries) >= MAX_DYNAMIC_AF_CHANNELS:
-                await message.reply_text(f"حداکثر {MAX_DYNAMIC_AF_CHANNELS} آرشیو Dynamic AF قابل ثبت است.")
-                return
             entries.append({
                 "chat_id": int(chat.id),
                 "title": str(title),
@@ -9662,10 +9735,16 @@ async def receive_chat_shared(update: Update, context: ContextTypes.DEFAULT_TYPE
                 "username": getattr(chat, "username", None) or "",
             })
             save_dynamic_af_data(data)
-            context.user_data["waiting"] = None
+            context.user_data["waiting"] = "set_dynamic_af_channel"
+            updated = dynamic_af_channels(user.id)
             await message.reply_text(
-                f"✅ آرشیو «{artist_name}» با موفقیت به Dynamic Auto Forward اضافه شد.",
-                reply_markup=ReplyKeyboardRemove(),
+                f"✅ آرشیو «{artist_name}» با موفقیت به Dynamic Auto Forward اضافه شد.\\n\\n"
+                + dynamic_af_management_text(updated),
+                reply_markup=dynamic_af_management_keyboard(updated),
+            )
+            await message.reply_text(
+                "برای افزودن آرشیو بعدی، دکمهٔ افزودن کانال را بزن؛ برای پایان «لغو» را بزن.",
+                reply_markup=dynamic_af_picker_keyboard(),
             )
             return
         except TelegramError as exc:
@@ -10420,6 +10499,7 @@ def main():
             BotCommand("unreleasedcover", "🖼️ مدیریت کاور Unreleased Track"),
             BotCommand("setchannel1", "📢 تنظیم کانال اصلی AF"),
             BotCommand("setchannel2", "📢 تنظیم کانال Full Archive AF"),
+            BotCommand("dynamicaf", "✨ مدیریت آرشیوهای Dynamic Auto Forward"),
             BotCommand("addsource", "📥 افزودن کانال منبع"),
             BotCommand("sources", "📋 وضعیت منابع"),
             BotCommand("channelstatus", "ℹ️ وضعیت کانال‌ها"),

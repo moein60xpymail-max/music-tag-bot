@@ -27,3 +27,4 @@
 - Added `dynamic_af_channels.json` to backup/restore.
 - Corrected the channel database filename to `channel_repo.sqlite3`.
 - Added missing persistent data files and directories: `repo_channels.json`, `artist_mappings.json`, `poster_settings.json`, `audio_scanner_settings.json`, `album_media_group.sqlite3`, and `self_scan/`.
+\n\n## v9.2.1\n- Added `/dynamicaf` to Telegram's command menu.\n- Removed the fixed 8-channel limit for Dynamic AF.\n- Added per-archive deletion with confirmation and refreshed management view.\n
