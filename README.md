@@ -1,12 +1,12 @@
-# Music Tag Bot v9.1.3
+# Music Tag Bot v9.2.0
 
-## v9.1.3 — Artist Mapping display + separators
+## v9.2.0 — Artist Mapping display + separators
 
 - Mapping list shows all rules (compact one-row keyboard, total count).
 - After mapping, multi-artist **tag** uses ` & `; **filename** keeps comma separation.
 - Poster caption behavior from 9.1.2 unchanged.
 
-See `CHANGELOG_v9.1.3.md` and `TEST_REPORT_v9.1.3.md`.
+See `CHANGELOG_v9.2.0.md` and `TEST_REPORT_v9.2.0.md`.
 
 ## v9.0.0 — Configurable Audio Scanner + Auto Archive Processor
 - Configurable, persistent A/B duplicate threshold.
@@ -136,3 +136,8 @@ See `CHANGELOG_v8.2.1.md` for the full list of changes and remaining limitations
 - Added paginated archived-artist deletion by inline buttons, with confirmation.
 - Added exact-name typed deletion as an alternative, also requiring confirmation.
 - Existing backup/restore and roulette behavior remain unchanged.
+
+
+## v9.2.0 — Dynamic Auto Forward
+
+Use `/dynamicaf` to register up to eight artist archive channels. The bot derives the artist name from a channel title ending in `Full Archive`. In Album Mode, registered main album artists are available as Media Group destinations, while registered guest artists are offered per track for individual forwarding.

@@ -1,4 +1,4 @@
-"""Full backup / restore helpers for Music Tag Bot v8.3.5."""
+"""Full backup / restore helpers for Music Tag Bot v9.2.0."""
 from __future__ import annotations
 
 import hashlib
@@ -6,6 +6,7 @@ import io
 import json
 import os
 import shutil
+import sqlite3
 import time
 import zipfile
 from pathlib import Path
@@ -16,21 +17,34 @@ BACKUP_TYPE = "music_tag_bot_full"
 
 # Relative paths under DATA_DIR that should be included when present.
 INCLUDE_RELATIVE = [
+    # User and bot settings
     "user_defaults.json",
     "user_defaults.json.bak",
     "admin_registry.json",
     "admin_registry.json.bak",
     "auto_forward_channels.json",
+    "dynamic_af_channels.json",
+    "artist_mappings.json",
+    "poster_settings.json",
+    "audio_scanner_settings.json",
+    "repo_channels.json",
     "statistics.json",
     "statistics.json.bak",
     "hidden_m9.json",
     "admin_activity.log",
     "recent_errors.log",
     "unreleased_track_cover.jpg",
+    # Persistent databases (correct live filenames)
     "audio_scanner.sqlite3",
-    "channels.sqlite3",
-    "archive_roulette",  # directory
-    "sessions",  # directory
+    "audio_scanner.sqlite3-wal",
+    "channel_repo.sqlite3",
+    "channel_repo.sqlite3-wal",
+    "album_media_group.sqlite3",
+    "album_media_group.sqlite3-wal",
+    # Persistent data directories
+    "archive_roulette",
+    "sessions",
+    "self_scan",
 ]
 
 
@@ -77,8 +91,27 @@ def collect_manifest(data_dir: Path) -> Dict[str, Any]:
     }
 
 
+def _checkpoint_sqlite_databases(data_dir: Path) -> None:
+    """Checkpoint WAL-backed databases before copying their main database files."""
+    for name in ("audio_scanner.sqlite3", "channel_repo.sqlite3", "album_media_group.sqlite3"):
+        path = Path(data_dir) / name
+        if not path.is_file():
+            continue
+        conn = None
+        try:
+            conn = sqlite3.connect(str(path), timeout=10)
+            conn.execute("PRAGMA wal_checkpoint(FULL)")
+        except sqlite3.Error:
+            # A non-WAL or temporarily busy database is still included as-is.
+            pass
+        finally:
+            if conn is not None:
+                conn.close()
+
+
 def make_backup_bytes(data_dir: Path, extra_meta: Optional[Dict[str, Any]] = None) -> bytes:
     data_dir = Path(data_dir)
+    _checkpoint_sqlite_databases(data_dir)
     manifest = collect_manifest(data_dir)
     if extra_meta:
         manifest["meta"] = extra_meta
@@ -119,7 +152,7 @@ def validate_backup_bytes(raw: bytes) -> Tuple[bool, str, Optional[Dict[str, Any
                 if arc not in names:
                     return False, f"missing file in archive: {entry.get('path')}", None
                 info = zf.getinfo(arc)
-                if int(entry.get("size") or -1) != info.file_size:
+                if int(entry.get("size", -1)) != info.file_size:
                     return False, f"size mismatch: {entry.get('path')}", None
                 # soft check hash
                 data = zf.read(arc)

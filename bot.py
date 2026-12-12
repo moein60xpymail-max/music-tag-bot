@@ -242,18 +242,20 @@ ADMIN_IDS = _parse_admin_ids(os.getenv("ADMIN_IDS", ""))
 MAX_SIZE = 20 * 1024 * 1024
 DATA_DIR = Path(os.getenv("DATA_DIR", "data"))
 DEFAULTS_FILE = DATA_DIR / "user_defaults.json"
-VERSION = "v9.1.3"
+VERSION = "v9.2.0"
 VERSION_CHANGES = [
-    "اصلاح نمایش Artist Mapping: کیبورد فشرده یک‌ردیفه برای هر قانون تا همه قوانین دیده شوند",
-    "جداکننده چندآرتیست بعد از Mapping: در تگ Artist با & و در نام فایل با کاما",
-    "افزایش سقف نمایش قوانین Mapping و نمایش تعداد کل در منو",
-    "هماهنگ‌سازی نسخه 9.1.3 در /version، config.py، CHANGELOG و گزارش تست",
+    "افزودن Dynamic Auto Forward با ثبت حداکثر ۸ آرشیو هنرمند",
+    "تشخیص دقیق مقصد هنرمندان اصلی آلبوم و مقصد مهمان‌ها به‌صورت ترک‌به‌ترک",
+    "بازطراحی منوی Auto Forward آلبوم و انتقال انتخاب ترک‌ها به منوی جداگانه با دکمه Back",
+    "اصلاح ترتیب Media Group برای آلبوم ۱۱ آهنگی به ۷ + ۴",
+    "تکمیل Backup/Restore برای فایل‌ها و پایگاه‌های داده پایدار، از جمله Dynamic AF",
 ]
 UNRELEASED_COVER_FILE = DATA_DIR / "unreleased_track_cover.jpg"
 ADMIN_REGISTRY_FILE = DATA_DIR / "admin_registry.json"
 ADMIN_ACTIVITY_FILE = DATA_DIR / "admin_activity.log"
 ADMIN_ERROR_FILE = DATA_DIR / "recent_errors.log"
 AF_CHANNELS_FILE = DATA_DIR / "auto_forward_channels.json"
+DYNAMIC_AF_FILE = DATA_DIR / "dynamic_af_channels.json"
 HIDDEN_M9_FILE = DATA_DIR / "hidden_m9.json"
 STATS_FILE_HINT = DATA_DIR / "statistics.json"
 BOT_STARTED_AT = time.time()
@@ -4477,6 +4479,7 @@ async def receive_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if text == "❌ لغو" and isinstance(context.user_data.get("waiting"), str) and (
         context.user_data.get("waiting", "").startswith("set_auto_forward_channel")
         or context.user_data.get("waiting", "").startswith("set_repo_channel")
+        or context.user_data.get("waiting") == "set_dynamic_af_channel"
     ):
         context.user_data["waiting"] = None
         await update.message.reply_text("عملیات انتخاب کانال لغو شد.", reply_markup=ReplyKeyboardRemove())
@@ -8225,11 +8228,9 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if data.startswith("autofw:single") or data.startswith("autofw:archive"):
             parts = data.split(":")
             slot = parts[2] if len(parts) >= 3 else "1"
-            ch = get_af_channel(context, slot, uid)
+            ch = get_af_destination(context, slot, uid)
             if not ch:
-                await query.message.reply_text(
-                    f"کانال مقصد {slot} تنظیم نشده است.\nمالک ربات باید با /setchannel{slot} آن را تنظیم کند."
-                )
+                await query.message.reply_text("کانال مقصد انتخاب‌شده تنظیم نشده یا در دسترس نیست.")
                 return
             info = context.user_data.get("af_last_output")
             if not info or not info.get("output_path"):
@@ -8254,7 +8255,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 cover=info.get("cover"),
             )
             _set_status_for_slot(info, slot, status)
-            label = af_channel_label(context, slot, uid)
+            label = af_destination_label(context, slot, uid)
             if status == "sent":
                 extra = " (به‌صورت Document)" if detail == "document" else ""
                 await query.message.reply_text(f"✅ با موفقیت به «{label}» ارسال شد{extra}.")
@@ -8268,7 +8269,6 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
 
         if data.startswith("autofw:album_toggle:"):
-            # autofw:album_toggle:SLOT:IDX
             parts = data.split(":")
             try:
                 slot = parts[2]
@@ -8278,11 +8278,12 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             tracks = context.user_data.get("af_album_tracks") or []
             for t in tracks:
                 if t.get("index") == idx and _status_for_slot(t, slot) in ("pending", "failed"):
-                    sel = t.setdefault("selected_slots", {})
-                    sel[str(slot)] = not sel.get(str(slot), False)
+                    t["selected"] = not bool(t.get("selected", False))
                     break
             try:
-                await query.message.edit_reply_markup(reply_markup=af_album_keyboard(tracks, slot))
+                await query.message.edit_reply_markup(
+                    reply_markup=af_album_selected_keyboard(tracks, slot, context, uid)
+                )
             except TelegramError:
                 pass
             return
@@ -8296,9 +8297,11 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             tracks = context.user_data.get("af_album_tracks") or []
             for t in tracks:
                 if _status_for_slot(t, slot) in ("pending", "failed"):
-                    t.setdefault("selected_slots", {})[str(slot)] = True
+                    t["selected"] = True
             try:
-                await query.message.edit_reply_markup(reply_markup=af_album_keyboard(tracks, slot))
+                await query.message.edit_reply_markup(
+                    reply_markup=af_album_selected_keyboard(tracks, slot, context, uid)
+                )
             except TelegramError:
                 pass
             return
@@ -8307,32 +8310,116 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             slot = data.split(":")[2]
             tracks = context.user_data.get("af_album_tracks") or []
             for t in tracks:
-                t.setdefault("selected_slots", {})[str(slot)] = False
+                t["selected"] = False
             try:
-                await query.message.edit_reply_markup(reply_markup=af_album_keyboard(tracks, slot))
+                await query.message.edit_reply_markup(
+                    reply_markup=af_album_selected_keyboard(tracks, slot, context, uid)
+                )
+            except TelegramError:
+                pass
+            return
+
+        if data == "autofw:album_selected_menu":
+            tracks = context.user_data.get("af_album_tracks") or []
+            slot = str(context.user_data.get("af_album_slot") or "1")
+            if not get_af_destination(context, slot, uid):
+                await query.message.reply_text("ابتدا یکی از مقصدهای Auto Forward را از منوی اصلی انتخاب کن.")
+                return
+            context.user_data["af_album_view"] = "selected"
+            try:
+                await safe_edit_message_text(
+                    query.message,
+                    f"🎵 انتخاب ترک‌ها برای مقصد «{af_destination_label(context, slot, uid)}»:",
+                    reply_markup=af_album_selected_keyboard(tracks, slot, context, uid),
+                )
+            except TelegramError:
+                pass
+            return
+
+        if data == "autofw:album_back":
+            tracks = context.user_data.get("af_album_tracks") or []
+            context.user_data["af_album_view"] = "main"
+            slot = str(context.user_data.get("af_album_slot") or "1")
+            try:
+                await safe_edit_message_text(
+                    query.message,
+                    f"🎛 منوی Auto Forward آلبوم\nمقصد فعلی: «{af_destination_label(context, slot, uid)}»",
+                    reply_markup=af_album_main_keyboard(context, tracks, uid),
+                )
             except TelegramError:
                 pass
             return
 
         if data.startswith("autofw:album_slot:"):
-            slot = data.split(":")[2]
-            if not get_af_channel(context, slot, uid):
-                await query.message.reply_text(
-                    f"کانال {slot} تنظیم نشده. مالک ربات باید /setchannel{slot} را اجرا کند."
-                )
+            slot = data.split(":", 2)[2]
+            if not get_af_destination(context, slot, uid):
+                await query.message.reply_text("این مقصد دیگر در تنظیمات Dynamic Auto Forward وجود ندارد.")
                 return
-            tracks = context.user_data.get("af_album_tracks") or []
             context.user_data["af_album_slot"] = slot
+            context.user_data["af_album_view"] = "main"
+            tracks = context.user_data.get("af_album_tracks") or []
             try:
-                await safe_edit_message_text(query.message, 
-                    f"انتخاب ترک برای ارسال به «{af_channel_label(context, slot, uid)}»:",
-                    reply_markup=af_album_keyboard(tracks, slot),
+                await safe_edit_message_text(
+                    query.message,
+                    f"🎛 منوی Auto Forward آلبوم\nمقصد فعلی: «{af_destination_label(context, slot, uid)}»",
+                    reply_markup=af_album_main_keyboard(context, tracks, uid),
                 )
             except TelegramError:
-                try:
-                    await query.message.edit_reply_markup(reply_markup=af_album_keyboard(tracks, slot))
-                except TelegramError:
-                    pass
+                pass
+            return
+
+        if data.startswith("autofw:album_guest:"):
+            try:
+                _, _, idx_raw, chat_raw = data.split(":", 3)
+                idx, chat_id = int(idx_raw), int(chat_raw)
+            except (ValueError, TypeError):
+                return
+            tracks = context.user_data.get("af_album_tracks") or []
+            track = _album_track_by_index(tracks, idx)
+            dest = next((x for x in (track or {}).get("guest_destinations", [])
+                         if int(x.get("chat_id", 0)) == chat_id), None)
+            if not track or not dest:
+                await query.answer("مقصد مهمان برای این ترک پیدا نشد.", show_alert=True)
+                return
+            if context.user_data.get("af_album_busy"):
+                await query.answer("عملیات دیگری در حال اجراست؛ کمی صبر کن.", show_alert=False)
+                return
+            key = f"dyn_{chat_id}"
+            st = _status_for_slot(track, key)
+            if st == "sent":
+                await query.answer("این ترک قبلاً به این آرشیو ارسال شده است.")
+                return
+            if st == "sending":
+                await query.answer("در حال ارسال است.")
+                return
+            _set_status_for_slot(track, key, "sending")
+            context.user_data["af_album_busy"] = True
+            try:
+                status, detail = await send_processed_to_channel(
+                    context.bot, chat_id, track.get("output_path"),
+                    filename=track.get("filename") or "track.mp3",
+                    title=track.get("title"), performer=track.get("artist"),
+                    duration=track.get("duration"), cover=track.get("cover"),
+                )
+            except Exception as exc:
+                status, detail = "failed", str(exc)
+            finally:
+                context.user_data["af_album_busy"] = False
+            _set_status_for_slot(track, key, status)
+            label = dest.get("artist") or "Guest Archive"
+            if status == "sent":
+                await query.message.reply_text(f"✅ ترک «{track.get('title', '—')}» به آرشیو «{label}» ارسال شد.")
+            elif status == "unknown":
+                await query.message.reply_text(f"⚠️ وضعیت ارسال به «{label}» نامشخص است؛ کانال را بررسی کن.")
+            else:
+                await query.message.reply_text(f"❌ ارسال به «{label}» ناموفق بود. دوباره تلاش کن.")
+            slot = str(context.user_data.get("af_album_slot") or "1")
+            try:
+                await query.message.edit_reply_markup(
+                    reply_markup=af_album_selected_keyboard(tracks, slot, context, uid)
+                )
+            except TelegramError:
+                pass
             return
 
         if data == "autofw:album_skip":
@@ -8347,9 +8434,9 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
 
         # ---- Album Media Group via dedicated Source Channel (independent path) ----
-        if data.startswith("autofw:album_mg_send:"):
-            slot = data.rsplit(":", 1)[-1]
-            dest = get_af_channel(context, slot, uid)
+        if data == "autofw:album_mg_send_active" or data.startswith("autofw:album_mg_send:"):
+            slot = str(context.user_data.get("af_album_slot") or "1") if data == "autofw:album_mg_send_active" else data.rsplit(":", 1)[-1]
+            dest = get_af_destination(context, slot, uid)
             source1 = get_af_channel(context, "source", uid)
             if not source1:
                 await query.message.reply_text(
@@ -8359,13 +8446,13 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 return
             if not dest:
                 await query.message.reply_text(
-                    f"کانال مقصد {slot} تنظیم نشده است.\nمالک ربات باید با /setchannel{slot} آن را تنظیم کند."
+                    f"مقصد «{af_destination_label(context, slot, uid)}» تنظیم نشده یا در دسترس نیست."
                 )
                 return
             if int(source1["chat_id"]) == int(dest["chat_id"]):
                 await query.message.reply_text(
                     "برای Media Group باید کانال Source و کانال مقصد متفاوت باشند.\n"
-                    "با /addsource یک کانال واسطه جدا و با /setchannel1 یا /setchannel2 مقصد را تنظیم کن."
+                    "با /addsource یک کانال واسطه جدا و یک مقصد متفاوت برای ارسال انتخاب کن."
                 )
                 return
             tracks = context.user_data.get("af_album_tracks") or []
@@ -8374,7 +8461,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 return
             targets = [
                 t for t in tracks
-                if (t.get("selected_slots") or {}).get(str(slot))
+                if t.get("selected")
                 and _status_for_slot(t, slot) in ("pending", "failed")
             ]
             if not targets:
@@ -8405,7 +8492,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             finally:
                 context.user_data["af_album_busy"] = False
             try:
-                await query.message.edit_reply_markup(reply_markup=af_album_keyboard(tracks, slot))
+                await query.message.edit_reply_markup(reply_markup=af_album_main_keyboard(context, tracks, uid))
             except TelegramError:
                 pass
             return
@@ -8432,33 +8519,36 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await query.message.reply_text(detail)
             return
 
-        if data.startswith("autofw:album_send:") or data.startswith("autofw:album_retry:"):
-            slot = data.split(":")[2]
-            ch = get_af_channel(context, slot, uid)
+        if (data.startswith("autofw:album_send:") or data.startswith("autofw:album_retry:")
+                or data == "autofw:album_playlist_selected"):
+            if data == "autofw:album_playlist_selected":
+                slot = "1"
+                is_retry = False
+            else:
+                slot = data.split(":")[2]
+                is_retry = data.startswith("autofw:album_retry:")
+            ch = get_af_destination(context, slot, uid)
             if not ch:
-                await query.message.reply_text(
-                    f"کانال مقصد {slot} تنظیم نشده است.\nمالک ربات باید با /setchannel{slot} آن را تنظیم کند."
-                )
+                await query.message.reply_text("مقصد انتخاب‌شده تنظیم نشده یا در دسترس نیست.")
                 return
             tracks = context.user_data.get("af_album_tracks") or []
             if context.user_data.get("af_album_busy"):
                 await query.message.reply_text("در حال ارسال است؛ لطفاً صبر کن.")
                 return
-            if data.startswith("autofw:album_retry:"):
+            if is_retry:
                 targets = [t for t in tracks if _status_for_slot(t, slot) == "failed"]
                 for t in targets:
-                    t.setdefault("selected_slots", {})[str(slot)] = True
+                    t["selected"] = True
             else:
                 targets = [
                     t for t in tracks
-                    if (t.get("selected_slots") or {}).get(str(slot))
+                    if t.get("selected")
                     and _status_for_slot(t, slot) in ("pending", "failed")
                 ]
             if not targets:
                 await query.message.reply_text("هیچ ترک مجازی برای ارسال انتخاب نشده است.")
                 return
             context.user_data["af_album_busy"] = True
-            # Sequential single-message send (pre-v6.2.0 behavior): one track = one message
             targets = [t for t in targets if _status_for_slot(t, slot) != "sent"]
             targets = sorted(targets, key=lambda t: (t.get("index") is None, t.get("index", 0)))
             sent_n = failed_n = unknown_n = 0
@@ -8468,7 +8558,10 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 _set_status_for_slot(t, slot, "sending")
                 if i == 0 or i == len(targets) - 1 or i % 5 == 0:
                     try:
-                        await safe_edit_reply_markup(query.message, reply_markup=af_album_keyboard(tracks, slot))
+                        await safe_edit_reply_markup(
+                            query.message,
+                            reply_markup=af_album_selected_keyboard(tracks, slot, context, uid),
+                        )
                     except TelegramError:
                         pass
                 status, detail = await send_processed_to_channel(
@@ -8482,22 +8575,24 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     cover=t.get("cover"),
                 )
                 _set_status_for_slot(t, slot, status)
-                t.setdefault("selected_slots", {})[str(slot)] = False
+                t["selected"] = False
                 if status == "sent":
                     sent_n += 1
                 elif status == "unknown":
                     unknown_n += 1
                 else:
                     failed_n += 1
-                # Light pacing to reduce host pressure on large albums
                 if i + 1 < len(targets):
                     await asyncio.sleep(0.35)
             context.user_data["af_album_busy"] = False
             try:
-                await query.message.edit_reply_markup(reply_markup=af_album_keyboard(tracks, slot))
+                display_slot = str(context.user_data.get("af_album_slot") or slot)
+                await query.message.edit_reply_markup(
+                    reply_markup=af_album_selected_keyboard(tracks, display_slot, context, uid)
+                )
             except TelegramError:
                 pass
-            label = af_channel_label(context, slot, uid)
+            label = af_destination_label(context, slot, uid)
             parts = [f"✅ موفق: {sent_n}", f"❌ ناموفق: {failed_n}"]
             if unknown_n:
                 parts.append(f"❓ نامشخص: {unknown_n}")
@@ -9126,6 +9221,29 @@ async def _save_album_all_body(query, context, tracks, main_artists):
                 await query.message.reply_document(
                     document=f, filename=filename + ".mp3"
                 )
+    # Resolve album owners from Album Artist first; fall back to Artist only when empty.
+    album_main_artists = []
+    for source_track in tracks:
+        source_path = source_track.get("path")
+        if source_path and os.path.isfile(source_path):
+            source_tags = get_tags(source_path)
+            album_artist_value = str(source_tags.get("albumartist") or "").strip()
+            if album_artist_value and album_artist_value != "—":
+                album_main_artists = split_artists(album_artist_value)
+                break
+    if not album_main_artists:
+        for source_track in tracks:
+            source_path = source_track.get("path")
+            if source_path and os.path.isfile(source_path):
+                source_tags = get_tags(source_path)
+                artist_value = str(source_tags.get("artist") or "").strip()
+                if artist_value and artist_value != "—":
+                    album_main_artists = split_artists(artist_value)
+                    break
+    if not album_main_artists:
+        album_main_artists = list(context.user_data.get("main_artists") or [])
+    main_artists = list(album_main_artists)
+
     # Build Auto Forward list from real output files (keep files until AF finishes)
     af_tracks = []
     for idx, t in enumerate(tracks):
@@ -9141,37 +9259,64 @@ async def _save_album_all_body(query, context, tracks, main_artists):
         )
         if not os.path.isfile(output_path):
             continue
+        final_artist = tags.get("artist") if tags.get("artist") != "—" else ""
+        main_norms = {normalize_name(x) for x in album_main_artists}
+        guest_destinations = []
+        guest_seen = set()
+        for artist_part in split_artists(final_artist):
+            if normalize_name(artist_part) in main_norms:
+                continue
+            guest_channel = dynamic_af_for_artist(
+                query.from_user.id if query.from_user else None, artist_part
+            )
+            if guest_channel and int(guest_channel["chat_id"]) not in guest_seen:
+                guest_destinations.append({
+                    "chat_id": int(guest_channel["chat_id"]),
+                    "artist": guest_channel.get("artist") or artist_part,
+                })
+                guest_seen.add(int(guest_channel["chat_id"]))
         af_tracks.append({
             "index": idx,
             "title": tags.get("title") if tags.get("title") != "—" else filename,
-            "artist": tags.get("artist") if tags.get("artist") != "—" else "",
+            "artist": final_artist,
             "filename": filename + ".mp3",
             "output_path": output_path,
             "duration": t.get("original_duration"),
             "cover": t.get("original_cover"),
+            "guest_destinations": guest_destinations,
             "status": "pending",
             "statuses": {"1": "pending", "2": "pending"},
             "selected": False,
             "selected_slots": {"1": False, "2": False},
         })
     context.user_data["af_album_tracks"] = af_tracks
+    context.user_data["af_album_main_artists"] = album_main_artists
     context.user_data["af_album_busy"] = False
-    context.user_data["af_album_slot"] = "1"
+    context.user_data["af_album_view"] = "main"
+    uid = query.from_user.id if query.from_user else None
+    initial_dest = None
+    if get_af_channel(context, "1", uid):
+        initial_dest = "1"
+    elif get_af_channel(context, "2", uid):
+        initial_dest = "2"
+    else:
+        main_dests = dynamic_af_main_destinations(context, uid, album_main_artists)
+        if main_dests:
+            initial_dest = f"dyn_{int(main_dests[0]['chat_id'])}"
+    context.user_data["af_album_slot"] = initial_dest or "1"
     # Keep album_folder and tracks until user finishes or skips Auto Forward
     context.user_data["editing_album_track"] = False
-    uid = query.from_user.id if query.from_user else None
     if af_tracks and can_auto_forward(uid):
-        slot = "1" if get_af_channel(context, "1", uid) else ("2" if get_af_channel(context, "2", uid) else None)
-        if slot:
+        if initial_dest:
             await query.message.reply_text(
                 f"✅ همه ترک‌های آلبوم ارسال شدند ({len(af_tracks)} ترک).\n"
-                f"ترک‌های موردنظر را برای «{af_channel_label(context, slot, uid)}» انتخاب کن:",
-                reply_markup=af_album_keyboard(af_tracks, slot),
+                f"مقصد فعلی Auto Forward: «{af_destination_label(context, initial_dest, uid)}»",
+                reply_markup=af_album_main_keyboard(context, af_tracks, uid),
             )
         else:
             await query.message.reply_text(
                 f"✅ همه ترک‌های آلبوم ارسال شدند ({len(af_tracks)} ترک).\n"
-                "کانال مقصدی تنظیم نشده؛ مالک می‌تواند /setchannel1 و /setchannel2 را اجرا کند.",
+                "هیچ مقصد Auto Forward تنظیم نشده است. ابتدا /setchannel1، /setchannel2 یا /dynamicaf را تنظیم کن.",
                 reply_markup=main_reply_keyboard(),
             )
             context.user_data["album_mode"] = False
@@ -9260,6 +9405,122 @@ def af_channel_label(context: ContextTypes.DEFAULT_TYPE, slot: str, user_id: Opt
     if not ch:
         return default
     return ch.get("title") or default
+
+
+
+# ==================== Dynamic Auto Forward ====================
+DYNAMIC_AF_REQUEST_ID = 20
+MAX_DYNAMIC_AF_CHANNELS = 8
+
+
+def load_dynamic_af_data() -> dict:
+    ensure_data_dir()
+    try:
+        value = json.loads(DYNAMIC_AF_FILE.read_text(encoding="utf-8"))
+        return value if isinstance(value, dict) else {}
+    except (FileNotFoundError, json.JSONDecodeError, OSError):
+        return {}
+
+
+def save_dynamic_af_data(data: dict) -> None:
+    ensure_data_dir()
+    tmp = DYNAMIC_AF_FILE.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, DYNAMIC_AF_FILE)
+
+
+def dynamic_af_channels(user_id: Optional[int]) -> list:
+    if not user_id:
+        return []
+    entries = load_dynamic_af_data().get(str(int(user_id)), [])
+    return [x for x in entries if isinstance(x, dict) and x.get("chat_id") and x.get("artist")]
+
+
+def _dynamic_artist_name(title: str) -> str:
+    name = re.sub(r"\s+", " ", str(title or "").strip())
+    name = re.sub(r"\s*Full\s+Archive\s*$", "", name, flags=re.IGNORECASE).strip()
+    return name
+
+
+def _dynamic_artist_match(a: str, b: str) -> bool:
+    # Exact name match after harmless case/whitespace normalization only.
+    return normalize_name(str(a or "")) == normalize_name(str(b or ""))
+
+
+def dynamic_af_for_artist(user_id: Optional[int], artist: str) -> Optional[dict]:
+    for ch in dynamic_af_channels(user_id):
+        if _dynamic_artist_match(ch.get("artist", ""), artist):
+            return ch
+    return None
+
+
+def dynamic_af_main_destinations(context, user_id: Optional[int], main_artists: list) -> list:
+    found, seen = [], set()
+    for artist in main_artists or []:
+        ch = dynamic_af_for_artist(user_id, artist)
+        if ch and int(ch["chat_id"]) not in seen:
+            found.append(ch)
+            seen.add(int(ch["chat_id"]))
+    return found
+
+
+def get_af_destination(context, key: str, user_id: Optional[int] = None):
+    key = str(key)
+    if key in ("1", "2", "source"):
+        return get_af_channel(context, key, user_id)
+    if key.startswith("dyn_"):
+        chat_id = key[4:]
+        return next((x for x in dynamic_af_channels(user_id)
+                     if str(x.get("chat_id")) == chat_id), None)
+    return None
+
+
+def af_destination_label(context, key: str, user_id: Optional[int] = None) -> str:
+    ch = get_af_destination(context, key, user_id)
+    if not ch:
+        return "مقصد تنظیم‌نشده"
+    if str(key).startswith("dyn_"):
+        return str(ch.get("artist") or ch.get("title") or "Archive")
+    return af_channel_label(context, key, user_id)
+
+
+async def dynamicaf_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user = update.effective_user
+    message = update.effective_message
+    if not user or not message:
+        return
+    if not can_auto_forward(user.id):
+        await message.reply_text("🔒 فقط مالک یا ادمین Auto Forward می‌تواند آرشیوهای Dynamic AF را مدیریت کند.")
+        return
+    channels = dynamic_af_channels(user.id)
+    lines = ["✨ Dynamic Auto Forward", "", "آرشیوهای ثبت‌شده:"]
+    if channels:
+        lines.extend(f"{i}. {x['artist']}" for i, x in enumerate(channels, 1))
+    else:
+        lines.append("هنوز آرشیوی ثبت نشده است.")
+    if len(channels) >= MAX_DYNAMIC_AF_CHANNELS:
+        context.user_data["waiting"] = None
+        lines.append(f"\nظرفیت ثبت آرشیوها تکمیل است ({MAX_DYNAMIC_AF_CHANNELS}/{MAX_DYNAMIC_AF_CHANNELS}).")
+        await message.reply_text("\n".join(lines),
+                                 reply_markup=ReplyKeyboardMarkup([[KeyboardButton("❌ لغو")]], resize_keyboard=True))
+        return
+    request = KeyboardButtonRequestChat(
+        request_id=DYNAMIC_AF_REQUEST_ID,
+        chat_is_channel=True,
+        request_title=True,
+        request_username=True,
+    )
+    context.user_data["waiting"] = "set_dynamic_af_channel"
+    await message.reply_text(
+        "\n".join(lines) + "\n\nبرای افزودن آرشیو، کانال را از انتخاب‌گر رسمی تلگرام انتخاب کن.",
+        reply_markup=ReplyKeyboardMarkup(
+            [[KeyboardButton("➕ افزودن کانال", request_chat=request)],
+             [KeyboardButton("❌ لغو")]],
+            resize_keyboard=True,
+            one_time_keyboard=False,
+            is_persistent=True,
+        ),
+    )
 
 
 # request_id mapping for repo channel picker (avoids clash with AF 1/2)
@@ -9357,6 +9618,59 @@ async def receive_chat_shared(update: Update, context: ContextTypes.DEFAULT_TYPE
     if not shared or not user:
         return
     waiting = context.user_data.get("waiting")
+
+    # --- Dynamic Auto Forward channel picker ---
+    if waiting == "set_dynamic_af_channel":
+        if not can_auto_forward(user.id):
+            context.user_data["waiting"] = None
+            await message.reply_text("🔒 اجازه افزودن آرشیو Dynamic AF را نداری.", reply_markup=ReplyKeyboardRemove())
+            return
+        if int(shared.request_id) != DYNAMIC_AF_REQUEST_ID:
+            await message.reply_text("درخواست انتخاب کانال با مرحله فعلی هماهنگ نیست. دوباره /dynamicaf را اجرا کن.")
+            return
+        try:
+            chat = await context.bot.get_chat(shared.chat_id)
+            me = await context.bot.get_me()
+            member = await context.bot.get_chat_member(chat.id, me.id)
+            status = getattr(member, "status", None)
+            if status not in ("administrator", "creator"):
+                await message.reply_text("❌ ربات در این کانال ادمین نیست. ابتدا ربات را ادمین کانال کن.")
+                return
+            if status == "administrator" and not bool(getattr(member, "can_post_messages", False)):
+                await message.reply_text("❌ مجوز Post Messages برای ربات فعال نیست.")
+                return
+            title = getattr(shared, "title", None) or getattr(chat, "title", None) or str(chat.id)
+            artist_name = _dynamic_artist_name(title)
+            if not artist_name:
+                await message.reply_text("❌ نتوانستم نام هنرمند را از عنوان کانال استخراج کنم.")
+                return
+            data = load_dynamic_af_data()
+            entries = data.setdefault(str(user.id), [])
+            if any(int(x.get("chat_id", 0)) == int(chat.id) for x in entries):
+                await message.reply_text("این کانال قبلاً ثبت شده است.")
+                return
+            if any(_dynamic_artist_match(x.get("artist", ""), artist_name) for x in entries):
+                await message.reply_text(f"برای هنرمند «{artist_name}» قبلاً آرشیو ثبت شده است.")
+                return
+            if len(entries) >= MAX_DYNAMIC_AF_CHANNELS:
+                await message.reply_text(f"حداکثر {MAX_DYNAMIC_AF_CHANNELS} آرشیو Dynamic AF قابل ثبت است.")
+                return
+            entries.append({
+                "chat_id": int(chat.id),
+                "title": str(title),
+                "artist": artist_name,
+                "username": getattr(chat, "username", None) or "",
+            })
+            save_dynamic_af_data(data)
+            context.user_data["waiting"] = None
+            await message.reply_text(
+                f"✅ آرشیو «{artist_name}» با موفقیت به Dynamic Auto Forward اضافه شد.",
+                reply_markup=ReplyKeyboardRemove(),
+            )
+            return
+        except TelegramError as exc:
+            await message.reply_text(f"❌ تأیید کانال ناموفق بود. مطمئن شو ربات ادمین کانال است.\n{exc}")
+            return
 
     # --- Repo channel picker ---
     if isinstance(waiting, str) and waiting.startswith("set_repo_channel:"):
@@ -9674,7 +9988,7 @@ async def run_album_media_group_pipeline(
                 for t in targets:
                     if int(t.get("index", -1)) == int(ti):
                         _set_status_for_slot(t, dest_slot, "sent")
-                        t.setdefault("selected_slots", {})[str(dest_slot)] = False
+                        t["selected"] = False
             sent_g += 1
         elif status == "unknown":
             store.set_group_status(op_id, int(g["group_index"]), album_media_group.ST_UNKNOWN, str(detail))
@@ -9838,6 +10152,14 @@ def af_single_keyboard(context: ContextTypes.DEFAULT_TYPE, user_id: Optional[int
             f"🚀 AF — {af_channel_label(context, '2', user_id)[:40]}",
             callback_data="autofw:single:2",
         )])
+    info = context.user_data.get("af_last_output") or {}
+    artist = str(info.get("performer") or "")
+    for ch in dynamic_af_channels(user_id):
+        if any(_dynamic_artist_match(ch.get("artist", ""), part) for part in split_artists(artist)):
+            rows.append([InlineKeyboardButton(
+                f"🚀 AF — {ch.get('artist', 'Archive')[:40]}",
+                callback_data=f"autofw:single:dyn_{int(ch['chat_id'])}",
+            )])
     if not rows:
         return None
     return InlineKeyboardMarkup(rows)
@@ -9858,6 +10180,14 @@ def af_archive_keyboard(context: ContextTypes.DEFAULT_TYPE, user_id: Optional[in
                 f"🚀 AF — {af_channel_label(context, '2', user_id)[:40]}",
                 callback_data="autofw:archive:2",
             )])
+        info = context.user_data.get("af_last_output") or {}
+        artist = str(info.get("performer") or "")
+        for ch in dynamic_af_channels(user_id):
+            if any(_dynamic_artist_match(ch.get("artist", ""), part) for part in split_artists(artist)):
+                rows.append([InlineKeyboardButton(
+                    f"🚀 AF — {ch.get('artist', 'Archive')[:40]}",
+                    callback_data=f"autofw:archive:dyn_{int(ch['chat_id'])}",
+                )])
     rows.extend([
         [InlineKeyboardButton("✅ این آهنگ تموم شد", callback_data="arch:finish_current")],
         [InlineKeyboardButton("⏭ آهنگ بعدی", callback_data="arch:next")],
@@ -9867,14 +10197,37 @@ def af_archive_keyboard(context: ContextTypes.DEFAULT_TYPE, user_id: Optional[in
     return InlineKeyboardMarkup(rows)
 
 
-def af_album_keyboard(tracks: List[dict], slot: str = "1") -> InlineKeyboardMarkup:
-    """Album selection keyboard for a specific destination slot."""
+def af_album_main_keyboard(context, tracks: List[dict], user_id: Optional[int]) -> InlineKeyboardMarkup:
+    rows = []
+    destinations = []
+    if get_af_channel(context, "1", user_id):
+        destinations.append(("1", f"🚀 AF — Playlist"))
+    if get_af_channel(context, "2", user_id):
+        destinations.append(("2", f"🚀 AF — {af_channel_label(context, '2', user_id)[:34]}"))
+    main_artists = context.user_data.get("af_album_main_artists") or []
+    for ch in dynamic_af_main_destinations(context, user_id, main_artists):
+        destinations.append((f"dyn_{int(ch['chat_id'])}", f"🚀 AF — {ch.get('artist', 'Archive')[:34]}"))
+    for key, label in destinations:
+        rows.append([InlineKeyboardButton(label, callback_data=f"autofw:album_slot:{key}")])
+    rows.append([InlineKeyboardButton("📦 ارسال Media Group", callback_data="autofw:album_mg_send_active")])
+    rows.append([InlineKeyboardButton("🧹 پاکسازی Source Channel (عملیات جاری)", callback_data="autofw:album_mg_cleanup")])
+    rows.append([InlineKeyboardButton("🎵 Auto Forward Selected Tracks", callback_data="autofw:album_selected_menu")])
+    rows.append([InlineKeyboardButton("⏭️ Skip Auto Forward", callback_data="autofw:album_skip")])
+    return InlineKeyboardMarkup(rows)
+
+
+def af_album_selected_keyboard(
+    tracks: List[dict],
+    slot: str,
+    context,
+    user_id: Optional[int] = None,
+) -> InlineKeyboardMarkup:
     rows = []
     for t in tracks:
         st = _status_for_slot(t, slot)
-        sel = (t.get("selected_slots") or {}).get(str(slot), False)
+        sel = bool(t.get("selected", False))
         idx = t.get("index", 0)
-        title = (t.get("title") or "—")[:36]
+        title = (t.get("title") or "—")[:34]
         if st == "sent":
             prefix = "✅"
         elif st == "sending":
@@ -9885,30 +10238,25 @@ def af_album_keyboard(tracks: List[dict], slot: str = "1") -> InlineKeyboardMark
             prefix = "❓"
         else:
             prefix = "☑️" if sel else "☐"
-        if st in ("pending", "failed"):
-            cb = f"autofw:album_toggle:{slot}:{idx}"
-        else:
-            cb = f"autofw:album_noop:{slot}:{idx}"
+        cb = f"autofw:album_toggle:{slot}:{idx}" if st in ("pending", "failed") else f"autofw:album_noop:{slot}:{idx}"
         rows.append([InlineKeyboardButton(f"{prefix} {idx+1:02d}. {title}", callback_data=cb)])
+        for guest in (t.get("guest_destinations") or []):
+            guest_id = int(guest["chat_id"])
+            guest_status = _status_for_slot(t, f"dyn_{guest_id}")
+            guest_prefix = "✅" if guest_status == "sent" else ("⏳" if guest_status == "sending" else ("❌" if guest_status == "failed" else "🚀"))
+            rows.append([InlineKeyboardButton(
+                f"{guest_prefix} AF — {guest.get('artist', 'Guest')[:32]} (Track {idx+1:02d})",
+                callback_data=f"autofw:album_guest:{idx}:{guest_id}",
+            )])
     rows.append([
         InlineKeyboardButton("✅ انتخاب همه", callback_data=f"autofw:album_all:{slot}"),
         InlineKeyboardButton("⬜ لغو همه", callback_data=f"autofw:album_none:{slot}"),
     ])
     rows.append([InlineKeyboardButton("🚀 ارسال انتخاب‌شده‌ها", callback_data=f"autofw:album_send:{slot}")])
     rows.append([InlineKeyboardButton("🔄 تلاش مجدد ناموفق‌ها", callback_data=f"autofw:album_retry:{slot}")])
-    rows.append([InlineKeyboardButton(
-        "📦 ارسال Media Group (Source Channel)",
-        callback_data=f"autofw:album_mg_send:{slot}",
-    )])
-    rows.append([InlineKeyboardButton(
-        "🧹 پاک‌سازی Source Channel (عملیات جاری)",
-        callback_data="autofw:album_mg_cleanup",
-    )])
-    rows.append([
-        InlineKeyboardButton("📢 کانال ۱", callback_data="autofw:album_slot:1"),
-        InlineKeyboardButton("📢 کانال ۲", callback_data="autofw:album_slot:2"),
-    ])
-    rows.append([InlineKeyboardButton("⏭️ رد کردن Auto Forward", callback_data="autofw:album_skip")])
+    if get_af_channel(context, "1", user_id):
+        rows.append([InlineKeyboardButton("🚀 Auto Forward — Playlist", callback_data="autofw:album_playlist_selected")])
+    rows.append([InlineKeyboardButton("🔙 Back", callback_data="autofw:album_back")])
     return InlineKeyboardMarkup(rows)
 
 
@@ -10116,6 +10464,7 @@ def main():
     app.add_handler(CommandHandler("setchannel", setchannel_command))
     app.add_handler(CommandHandler("setchannel1", setchannel1_command))
     app.add_handler(CommandHandler("setchannel2", setchannel2_command))
+    app.add_handler(CommandHandler("dynamicaf", dynamicaf_command))
     app.add_handler(CommandHandler("addsource", addsource_command))
     app.add_handler(CommandHandler("sources", sources_command))
     app.add_handler(CommandHandler("channelstatus", channelstatus_command))
