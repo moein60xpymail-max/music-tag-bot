@@ -242,8 +242,13 @@ ADMIN_IDS = _parse_admin_ids(os.getenv("ADMIN_IDS", ""))
 MAX_SIZE = 20 * 1024 * 1024
 DATA_DIR = Path(os.getenv("DATA_DIR", "data"))
 DEFAULTS_FILE = DATA_DIR / "user_defaults.json"
-VERSION = "v9.2.1"
+VERSION = "v10.0.0"
 VERSION_CHANGES = [
+    "افزودن کپشن خودکار HTML برای کانال اصلی و آرشیوهای Dynamic AF",
+    "مدیریت کپشن عمومی و اختصاصی آرشیوها با همگام‌سازی مستقیم Dynamic AF",
+    "تشخیص Unreleased Track و نمایش آن در قالب نقل‌قول تلگرام",
+    "افزودن نام لینک‌دار آرشیو هنرمند فقط در کپشن کانال اصلی",
+    "بازطراحی منوی اصلی و اصلاح نمایش خط‌های جدید در پیام‌ها",
     "تکمیل مدیریت Dynamic Auto Forward: نمایش در منوی دستورات، حذف آرشیو و ثبت بدون سقف ثابت",
     "تشخیص دقیق مقصد هنرمندان اصلی آلبوم و مقصد مهمان‌ها به‌صورت ترک‌به‌ترک",
     "بازطراحی منوی Auto Forward آلبوم و انتقال انتخاب ترک‌ها به منوی جداگانه با دکمه Back",
@@ -256,6 +261,7 @@ ADMIN_ACTIVITY_FILE = DATA_DIR / "admin_activity.log"
 ADMIN_ERROR_FILE = DATA_DIR / "recent_errors.log"
 AF_CHANNELS_FILE = DATA_DIR / "auto_forward_channels.json"
 DYNAMIC_AF_FILE = DATA_DIR / "dynamic_af_channels.json"
+AUTO_CAPTIONS_FILE = DATA_DIR / "auto_captions.json"
 HIDDEN_M9_FILE = DATA_DIR / "hidden_m9.json"
 STATS_FILE_HINT = DATA_DIR / "statistics.json"
 BOT_STARTED_AT = time.time()
@@ -1378,9 +1384,8 @@ def main_reply_keyboard() -> ReplyKeyboardMarkup:
         [KeyboardButton("🏠 شروع")],
         [KeyboardButton("💿 حالت آلبوم"), KeyboardButton("🎵 حالت تکی آهنگ")],
         [KeyboardButton("📚 حالت آرشیو")],
-        [KeyboardButton("📊 خلاصه آهنگ‌ها")],
-        [KeyboardButton("⚙️ تگ‌های پیش‌فرض")],
-        [KeyboardButton("🎡 گردونه آرتیست‌ها")],
+        [KeyboardButton("📊 خلاصه آهنگ‌ها"), KeyboardButton("⚙️ تگ‌های پیش‌فرض")],
+        [KeyboardButton("🎡 گردونه آرتیست‌ها"), KeyboardButton("📝 کپشن خودکار")],
     ]
     return ReplyKeyboardMarkup(keyboard, resize_keyboard=True)
 
@@ -4461,6 +4466,14 @@ async def receive_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if text == "💿 حالت آلبوم":
         await album_command(update, context)
         return
+    if text == "📝 کپشن خودکار":
+        context.user_data["waiting"] = None
+        await update.message.reply_text(" ", reply_markup=ReplyKeyboardRemove())
+        await update.message.reply_text(
+            "📝 مدیریت کپشن خودکار\n\nاز این بخش می‌تونی قالب کپشن کانال اصلی و آرشیوهای فول آرشیو رو تنظیم کنی.",
+            reply_markup=auto_caption_menu_keyboard(),
+        )
+        return
     if text in {"🎡 گردونه آرتیست‌ها", "گردونه آرتیست‌ها", "🎯 Archive Roulette", "Archive Roulette"}:
         context.user_data["waiting"] = None
         await update.message.reply_text("🎡 گردونه آرتیست‌ها", reply_markup=archive_roulette_keyboard())
@@ -4489,6 +4502,39 @@ async def receive_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     waiting = context.user_data.get("waiting")
+
+    # ---------- Auto Caption text input ----------
+    if waiting in ("auto_caption_main", "auto_caption_fa_all", "auto_caption_fa_channel"):
+        if text in {"❌ لغو", "🔙 بازگشت"}:
+            context.user_data["waiting"] = None
+            context.user_data.pop("auto_caption_channel_id", None)
+            await update.message.reply_text("عملیات تنظیم کپشن لغو شد.", reply_markup=main_reply_keyboard())
+            return
+        if not text:
+            await update.message.reply_text("متن کپشن خالی است؛ متن HTML را ارسال کن.")
+            return
+        uid = update.effective_user.id
+        if waiting == "auto_caption_main":
+            set_auto_caption_value(uid, "main", text)
+            target = "کانال اصلی Playnist"
+        elif waiting == "auto_caption_fa_all":
+            set_auto_caption_value(uid, "fa_default", text)
+            target = "تمام کانال‌های فول آرشیو"
+        else:
+            cid = context.user_data.get("auto_caption_channel_id")
+            if not cid:
+                context.user_data["waiting"] = None
+                await update.message.reply_text("کانال انتخاب‌شده پیدا نشد؛ دوباره وارد کپشن خودکار شو.")
+                return
+            set_auto_caption_value(uid, "fa_channel", text, cid)
+            target = next((x.get("artist") for x in dynamic_af_channels(uid) if int(x.get("chat_id", 0)) == int(cid)), "آرشیو انتخاب‌شده")
+        context.user_data["waiting"] = None
+        context.user_data.pop("auto_caption_channel_id", None)
+        await update.message.reply_text(
+            f"✅ کپشن «{target}» با موفقیت ذخیره شد.\nبرای بررسی، یک آهنگ آزمایشی ارسال کن.",
+            reply_markup=main_reply_keyboard(),
+        )
+        return
 
     # ---------- Artist Mapping input flow ----------
     if waiting in ("artistmap_aliases", "artistmap_aliases_confirm"):
@@ -5481,6 +5527,67 @@ async def receive_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     data = query.data or ""
+
+    # ---------- Auto Caption management ----------
+    if data.startswith("caption:"):
+        uid = update.effective_user.id if update.effective_user else None
+        if data == "caption:close":
+            context.user_data["waiting"] = None
+            await query.answer()
+            await safe_edit_message_text(query.message, "منوی اصلی", reply_markup=None)
+            await query.message.reply_text("منوی اصلی", reply_markup=main_reply_keyboard())
+            return
+        if data == "caption:menu":
+            context.user_data["waiting"] = None
+            context.user_data.pop("auto_caption_channel_id", None)
+            await query.answer()
+            await safe_edit_message_text(query.message, "📝 مدیریت کپشن خودکار\n\nنوع کانال را انتخاب کن:", reply_markup=auto_caption_menu_keyboard())
+            return
+        if data == "caption:main":
+            context.user_data["waiting"] = "auto_caption_main"
+            current = auto_caption_user(uid).get("main", DEFAULT_MAIN_CAPTION)
+            await query.answer()
+            await safe_edit_message_text(query.message, "🎵 کپشن کانال اصلی Playnist\n\nمتن HTML جدید را ارسال کن. برای لغو، «❌ لغو» را بزن.\n\nقالب فعلی:\n" + current, reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 بازگشت", callback_data="caption:menu")]]))
+            return
+        if data == "caption:fa":
+            context.user_data["waiting"] = None
+            context.user_data.pop("auto_caption_channel_id", None)
+            await query.answer()
+            await safe_edit_message_text(query.message, "📚 تنظیم کپشن کانال‌های فول آرشیو (FA)\n\nمی‌تونی یک قالب برای همه کانال‌ها تعیین کنی یا برای هر کانال قالب اختصاصی بسازی.", reply_markup=auto_caption_fa_keyboard(uid))
+            return
+        if data == "caption:fa_all":
+            context.user_data["waiting"] = "auto_caption_fa_all"
+            current = auto_caption_user(uid).get("fa_default", DEFAULT_FA_CAPTION)
+            await query.answer()
+            await safe_edit_message_text(query.message, "🌐 قالب عمومی تمام کانال‌های FA\n\nمتن HTML جدید را ارسال کن. برای لغو، «❌ لغو» را بزن.\n\nقالب فعلی:\n" + current, reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 بازگشت", callback_data="caption:fa")]]))
+            return
+        if data == "caption:fa_one":
+            channels = dynamic_af_channels(uid)
+            await query.answer()
+            if not channels:
+                await safe_edit_message_text(query.message, "هنوز آرشیوی در Dynamic AF ثبت نشده است.", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 بازگشت", callback_data="caption:fa")]]))
+            else:
+                await safe_edit_message_text(query.message, "🎯 کانال موردنظر را برای تنظیم کپشن اختصاصی انتخاب کن:", reply_markup=auto_caption_channel_keyboard(uid))
+            return
+        if data.startswith("caption:ch:"):
+            try:
+                cid = int(data.split(":")[-1])
+            except ValueError:
+                await query.answer("شناسه کانال نامعتبر است.", show_alert=True)
+                return
+            ch = next((x for x in dynamic_af_channels(uid) if int(x.get("chat_id", 0)) == cid), None)
+            if not ch:
+                await query.answer("این آرشیو دیگر در Dynamic AF ثبت نیست.", show_alert=True)
+                return
+            context.user_data["waiting"] = "auto_caption_fa_channel"
+            context.user_data["auto_caption_channel_id"] = cid
+            current = (auto_caption_user(uid).get("fa_channels") or {}).get(str(cid), auto_caption_user(uid).get("fa_default", DEFAULT_FA_CAPTION))
+            await query.answer()
+            await safe_edit_message_text(query.message, f"🎵 کپشن اختصاصی «{ch.get('artist')}»\n\nمتن HTML جدید را ارسال کن. برای لغو، «❌ لغو» را بزن.\n\nقالب فعلی:\n{current}", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 بازگشت", callback_data="caption:fa")]]))
+            return
+        await query.answer()
+        return
+
     # Defer answer for handlers that may need show_alert (add/replace/delete).
     # Telegram allows only one answerCallbackQuery per callback.
     needs_deferred_answer = isinstance(data, str) and data.startswith(("add:", "replace:", "delete:", "dynamicaf:"))
@@ -5531,6 +5638,11 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             else:
                 store[str(uid)] = kept
                 save_dynamic_af_data(store)
+                caption_store = load_auto_captions()
+                user_caption = caption_store.get(str(uid), {})
+                if isinstance(user_caption, dict):
+                    (user_caption.get("fa_channels") or {}).pop(str(chat_id), None)
+                    save_auto_captions(caption_store)
                 await query.answer("آرشیو حذف شد.")
             channels = dynamic_af_channels(uid)
             await safe_edit_message_text(
@@ -8310,6 +8422,9 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 performer=info.get("performer"),
                 duration=info.get("duration"),
                 cover=info.get("cover"),
+                user_id=uid,
+                caption_mode=("fa" if str(slot).startswith("dyn_") else ("main" if str(slot) == "1" else "fa")),
+                artist=info.get("performer"),
             )
             _set_status_for_slot(info, slot, status)
             label = af_destination_label(context, slot, uid)
@@ -8457,6 +8572,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     filename=track.get("filename") or "track.mp3",
                     title=track.get("title"), performer=track.get("artist"),
                     duration=track.get("duration"), cover=track.get("cover"),
+                    user_id=uid, caption_mode="fa", artist=track.get("artist"),
                 )
             except Exception as exc:
                 status, detail = "failed", str(exc)
@@ -8630,6 +8746,9 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     performer=t.get("artist"),
                     duration=t.get("duration"),
                     cover=t.get("cover"),
+                    user_id=uid,
+                    caption_mode=("fa" if str(slot).startswith("dyn_") or str(slot) == "2" else "main"),
+                    artist=t.get("artist") or t.get("performer"),
                 )
                 _set_status_for_slot(t, slot, status)
                 t["selected"] = False
@@ -9485,6 +9604,109 @@ def save_dynamic_af_data(data: dict) -> None:
     os.replace(tmp, DYNAMIC_AF_FILE)
 
 
+
+DEFAULT_MAIN_CAPTION = "<a href='https://t.me/Nistplay'>@Playnis</a> / <a href='https://t.me/Full_archive_Playnist'>@Full Archive</a>"
+DEFAULT_FA_CAPTION = "<a href='https://t.me/Nistplay'>🎵Playnist</a>"
+
+
+def load_auto_captions() -> dict:
+    return _load_json_store(AUTO_CAPTIONS_FILE)
+
+
+def save_auto_captions(data: dict) -> None:
+    _save_json_store(AUTO_CAPTIONS_FILE, data)
+
+
+def auto_caption_user(user_id: int) -> dict:
+    data = load_auto_captions()
+    value = data.get(str(int(user_id)), {})
+    if not isinstance(value, dict):
+        value = {}
+    value.setdefault("main", DEFAULT_MAIN_CAPTION)
+    value.setdefault("fa_default", DEFAULT_FA_CAPTION)
+    value.setdefault("fa_channels", {})
+    return value
+
+
+def set_auto_caption_value(user_id: int, key: str, value: str, channel_id: Optional[int] = None) -> None:
+    data = load_auto_captions()
+    user = data.setdefault(str(int(user_id)), {})
+    user.setdefault("main", DEFAULT_MAIN_CAPTION)
+    user.setdefault("fa_default", DEFAULT_FA_CAPTION)
+    user.setdefault("fa_channels", {})
+    if key == "main":
+        user["main"] = value
+    elif key == "fa_default":
+        user["fa_default"] = value
+    elif key == "fa_channel" and channel_id is not None:
+        user["fa_channels"][str(int(channel_id))] = value
+    save_auto_captions(data)
+
+
+def auto_caption_menu_keyboard():
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("🎵 کانال اصلی (Playnist)", callback_data="caption:main")],
+        [InlineKeyboardButton("📚 کانال‌های فول آرشیو (FA)", callback_data="caption:fa")],
+        [InlineKeyboardButton("🔙 بازگشت", callback_data="caption:close")],
+    ])
+
+
+def auto_caption_fa_keyboard(user_id: int):
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("🌐 تنظیم کپشن برای همه کانال‌ها", callback_data="caption:fa_all")],
+        [InlineKeyboardButton("🎯 تنظیم کپشن اختصاصی", callback_data="caption:fa_one")],
+        [InlineKeyboardButton("🔙 بازگشت", callback_data="caption:menu")],
+    ])
+
+
+def auto_caption_channel_keyboard(user_id: int):
+    rows = []
+    for ch in dynamic_af_channels(user_id):
+        cid = int(ch.get("chat_id"))
+        artist = str(ch.get("artist") or "Archive")
+        rows.append([InlineKeyboardButton(f"🎵 {artist[:48]}", callback_data=f"caption:ch:{cid}")])
+    rows.append([InlineKeyboardButton("🔙 بازگشت", callback_data="caption:fa")])
+    return InlineKeyboardMarkup(rows)
+
+
+def build_auto_caption(user_id: Optional[int], chat_id: int, output_path: str,
+                       artist: Optional[str], caption_mode: str) -> Optional[str]:
+    if not user_id:
+        return None
+    settings = auto_caption_user(user_id)
+    if caption_mode == "fa":
+        custom = (settings.get("fa_channels") or {}).get(str(int(chat_id)))
+        template = custom if custom is not None else settings.get("fa_default", DEFAULT_FA_CAPTION)
+    elif caption_mode == "main":
+        template = settings.get("main", DEFAULT_MAIN_CAPTION)
+    else:
+        return None
+    parts = []
+    if caption_mode == "main":
+        matched = None
+        if artist:
+            for candidate in split_artists(str(artist)):
+                matched = dynamic_af_for_artist(user_id, candidate)
+                if matched:
+                    break
+        if matched:
+            label = escape_html(f"{matched.get('artist') or artist} Full Archive")
+            username = str(matched.get("username") or "").strip().lstrip("@")
+            invite = str(matched.get("invite_link") or "").strip()
+            url = f"https://t.me/{username}" if username else invite
+            if url:
+                parts.append(f'<a href="{escape_html(url)}">{label}</a>')
+    try:
+        album_value = str((get_tags(output_path) or {}).get("album") or "").strip()
+        if normalize_name(album_value) == normalize_name("Unreleased Track"):
+            parts.append("<blockquote>Unreleased Track</blockquote>")
+    except Exception as exc:
+        print("Auto caption album tag read error:", repr(exc))
+    if template:
+        parts.append(str(template))
+    return "\n\n".join(x for x in parts if x)
+
+
 def dynamic_af_channels(user_id: Optional[int]) -> list:
     if not user_id:
         return []
@@ -9728,17 +9950,24 @@ async def receive_chat_shared(update: Update, context: ContextTypes.DEFAULT_TYPE
             if any(_dynamic_artist_match(x.get("artist", ""), artist_name) for x in entries):
                 await message.reply_text(f"برای هنرمند «{artist_name}» قبلاً آرشیو ثبت شده است.")
                 return
+            invite_link = ""
+            if not getattr(chat, "username", None):
+                try:
+                    invite_link = await context.bot.export_chat_invite_link(chat.id)
+                except TelegramError:
+                    invite_link = ""
             entries.append({
                 "chat_id": int(chat.id),
                 "title": str(title),
                 "artist": artist_name,
                 "username": getattr(chat, "username", None) or "",
+                "invite_link": invite_link,
             })
             save_dynamic_af_data(data)
             context.user_data["waiting"] = "set_dynamic_af_channel"
             updated = dynamic_af_channels(user.id)
             await message.reply_text(
-                f"✅ آرشیو «{artist_name}» با موفقیت به Dynamic Auto Forward اضافه شد.\\n\\n"
+                f"✅ آرشیو «{artist_name}» با موفقیت به Dynamic Auto Forward اضافه شد.\n\n"
                 + dynamic_af_management_text(updated),
                 reply_markup=dynamic_af_management_keyboard(updated),
             )
@@ -9908,14 +10137,55 @@ async def stage_one_track_to_source1(bot, source1_chat_id: int, track: dict) -> 
         return "failed", str(e)
 
 
-async def send_mg_group_to_dest(bot, dest_chat_id: int, staged_tracks: list) -> tuple:
+async def ensure_dynamic_archive_link(bot, user_id: Optional[int], artist: Optional[str]) -> None:
+    """Best-effort cache of a private Dynamic AF invite link for main-channel captions."""
+    if not user_id or not artist:
+        return
+    matched = None
+    for candidate in split_artists(str(artist)):
+        matched = dynamic_af_for_artist(user_id, candidate)
+        if matched:
+            break
+    if not matched or matched.get("username") or matched.get("invite_link") or matched.get("invite_link_attempted"):
+        return
+    try:
+        invite_link = await bot.export_chat_invite_link(int(matched["chat_id"]))
+        attempted = True
+    except TelegramError as exc:
+        print("Could not create private archive invite link:", repr(exc))
+        invite_link = ""
+        attempted = True
+    try:
+        store = load_dynamic_af_data()
+        for entry in store.get(str(int(user_id)), []):
+            if int(entry.get("chat_id", 0)) == int(matched["chat_id"]):
+                if invite_link:
+                    entry["invite_link"] = invite_link
+                entry["invite_link_attempted"] = attempted
+                break
+        save_dynamic_af_data(store)
+    except Exception as exc:
+        print("Could not save private archive invite link:", repr(exc))
+
+
+async def send_mg_group_to_dest(bot, dest_chat_id: int, staged_tracks: list, *, user_id: int, dest_slot: str) -> tuple:
     """Send a media group to destination using staged file_ids (no host re-download)."""
     if not staged_tracks:
         return "failed", "گروه خالی است."
     if len(staged_tracks) > 10:
         return "failed", "گروه بیشتر از ۱۰ ترک است."
     media = []
+    caption_mode = "fa" if str(dest_slot).startswith("dyn_") or str(dest_slot) == "2" else "main"
     for t in staged_tracks:
+        if caption_mode == "main":
+            await ensure_dynamic_archive_link(bot, user_id, t.get("artist") or t.get("performer"))
+        caption = build_auto_caption(
+            user_id,
+            int(dest_chat_id),
+            t.get("output_path") or "",
+            t.get("artist") or t.get("performer"),
+            caption_mode,
+        )
         media.append(
             InputMediaAudio(
                 media=t["file_id"],
@@ -9923,6 +10193,8 @@ async def send_mg_group_to_dest(bot, dest_chat_id: int, staged_tracks: list) -> 
                 title=t.get("title") or None,
                 performer=t.get("performer") or t.get("artist") or None,
                 duration=t.get("duration"),
+                caption=caption,
+                parse_mode=ParseMode.HTML if caption else None,
             )
         )
     try:
@@ -9932,7 +10204,7 @@ async def send_mg_group_to_dest(bot, dest_chat_id: int, staged_tracks: list) -> 
         wait_seconds = max(1, int(getattr(e, "retry_after", 1)))
         print(f"MG media-group flood control: wait {wait_seconds}s")
         await asyncio.sleep(wait_seconds + 1)
-        return await send_mg_group_to_dest(bot, dest_chat_id, staged_tracks)
+        return await send_mg_group_to_dest(bot, dest_chat_id, staged_tracks, user_id=user_id, dest_slot=dest_slot)
     except (TimedOut, NetworkError) as e:
         print("MG send_media_group network:", repr(e))
         return "unknown", str(e)
@@ -10055,11 +10327,18 @@ async def run_album_media_group_pipeline(
                 failed_g += 1
                 staged = None
                 break
-            staged.append(tr)
+            original_track = next((x for x in track_payloads if int(x.get("index", -1)) == int(ti)), {})
+            staged.append({
+                **dict(tr),
+                "output_path": original_track.get("output_path"),
+                "artist": original_track.get("artist") or tr.get("performer"),
+            })
         if staged is None:
             continue
         store.set_group_status(op_id, int(g["group_index"]), album_media_group.ST_SENDING)
-        status, detail = await send_mg_group_to_dest(context.bot, dest_chat_id, staged)
+        status, detail = await send_mg_group_to_dest(
+            context.bot, dest_chat_id, staged, user_id=owner_id, dest_slot=dest_slot
+        )
         if status == "sent":
             store.set_group_status(op_id, int(g["group_index"]), album_media_group.ST_SENT)
             # mark per-track AF status for UI
@@ -10139,6 +10418,9 @@ async def send_processed_to_channel(
     performer: Optional[str] = None,
     duration: Optional[int] = None,
     cover: Optional[bytes] = None,
+    user_id: Optional[int] = None,
+    caption_mode: Optional[str] = None,
+    artist: Optional[str] = None,
 ) -> tuple:
     """
     Send processed file to destination channel.
@@ -10149,6 +10431,10 @@ async def send_processed_to_channel(
     if not output_path or not os.path.isfile(output_path):
         return "failed", "فایل خروجی در دسترس نیست."
 
+    effective_artist = artist or performer
+    if caption_mode == "main":
+        await ensure_dynamic_archive_link(bot, user_id, effective_artist)
+    caption = build_auto_caption(user_id, int(chat_id), output_path, effective_artist, caption_mode or "")
     thumb = None
     try:
         if cover:
@@ -10166,7 +10452,8 @@ async def send_processed_to_channel(
                 performer=performer or None,
                 duration=duration,
                 thumbnail=thumb,
-                caption=None,
+                caption=caption,
+                parse_mode=ParseMode.HTML if caption else None,
             )
         return "sent", "audio"
     except (TimedOut, NetworkError) as e:
@@ -10187,7 +10474,8 @@ async def send_processed_to_channel(
                 chat_id=chat_id,
                 document=f,
                 filename=filename,
-                caption=None,
+                caption=caption,
+                parse_mode=ParseMode.HTML if caption else None,
             )
         return "sent", "document"
     except (TimedOut, NetworkError) as e:

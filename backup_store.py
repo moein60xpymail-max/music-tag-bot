@@ -1,4 +1,4 @@
-"""Full backup / restore helpers for Music Tag Bot v9.2.0."""
+"""Full backup / restore helpers for Music Tag Bot v10.0.0."""
 from __future__ import annotations
 
 import hashlib
@@ -24,6 +24,7 @@ INCLUDE_RELATIVE = [
     "admin_registry.json.bak",
     "auto_forward_channels.json",
     "dynamic_af_channels.json",
+    "auto_captions.json",
     "artist_mappings.json",
     "poster_settings.json",
     "audio_scanner_settings.json",

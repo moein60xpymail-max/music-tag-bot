@@ -1,4 +1,4 @@
-# Music Tag Bot v9.2.0
+# Music Tag Bot v10.0.0\n\n## v10.0.0 — Auto Caption + Dynamic Archive Linking\n\n- Adds configurable HTML captions for the main Playnist channel and Dynamic AF archives.\n- Supports one shared FA caption plus per-archive overrides, automatically using the live Dynamic AF archive list.\n- Adds Unreleased Track quote rendering based on the MP3 Album tag.\n- Adds artist archive links to the main-channel caption when the artist matches a registered Dynamic AF archive.\n- Reorganizes the main reply keyboard and fixes literal `\\\\n` output in Dynamic AF registration confirmation.\n- Includes auto-caption settings in full backups.\n\nSee `CHANGELOG_v10.0.0.md` and `TEST_REPORT_v10.0.0.md`.\n\n---\n\n# Music Tag Bot v9.2.0
 
 ## v9.2.0 — Artist Mapping display + separators
 
