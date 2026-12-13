@@ -242,8 +242,10 @@ ADMIN_IDS = _parse_admin_ids(os.getenv("ADMIN_IDS", ""))
 MAX_SIZE = 20 * 1024 * 1024
 DATA_DIR = Path(os.getenv("DATA_DIR", "data"))
 DEFAULTS_FILE = DATA_DIR / "user_defaults.json"
-VERSION = "v10.0.2"
+VERSION = "v10.0.3"
 VERSION_CHANGES = [
+    "تقویت تشخیص دکمه «📝 کپشن خودکار» با پشتیبانی کامل از ترتیب ایموجی، کاراکترهای نامرئی، فاصله‌های متفاوت و تطبیق مبتنی بر کلمات کلیدی فارسی",
+    "ایمن‌سازی باز شدن منوی کپشن خودکار در برابر خطاهای ارسال پیام و پاک‌سازی وضعیت waiting",
     "رفع خطای escape در عبارت منظم تشخیص دکمه کپشن خودکار؛ اکنون متن فارسی و ایموجی به‌درستی نرمال‌سازی می‌شوند",
     "رفع عدم تشخیص دکمه کپشن خودکار در منوی اصلی با پشتیبانی از ترتیب متفاوت نمایش ایموجی و متن فارسی",
     "افزودن کپشن خودکار HTML برای کانال اصلی و آرشیوهای Dynamic AF",
@@ -4450,12 +4452,27 @@ async def clear_active_prompt(update, context):
 
 
 def is_auto_caption_menu_text(value: str) -> bool:
-    """Match the Auto Caption reply-keyboard button despite RTL/emoji ordering."""
+    """Match the Auto Caption reply-keyboard button despite RTL/emoji ordering,
+    invisible characters, different spacing, or emoji placement."""
     raw = str(value or "").strip()
-    # Ignore emoji, punctuation, bidi controls and spacing; compare the Persian label.
-    normalized = re.sub(r"[^\w\u0600-\u06FF]+", "", raw, flags=re.UNICODE)
-    normalized = normalized.replace("_", "")
-    return normalized in {"کپشنخودکار", "خودکارکپشن"}
+    if not raw:
+        return False
+    # Exact common forms first (fast path)
+    if raw in {
+        "📝 کپشن خودکار",
+        "کپشن خودکار",
+        "📝کپشن خودکار",
+        "کپشن خودکار 📝",
+        "کپشن خودکار📝",
+    }:
+        return True
+    # Extract sequences of Persian/Arabic letters only and join them
+    letters = "".join(re.findall(r"[\u0600-\u06FF]+", raw))
+    if letters in {"کپشنخودکار", "خودکارکپشن"}:
+        return True
+    # Fallback: both key words present (order-independent)
+    words = set(re.findall(r"[\u0600-\u06FF]+", raw))
+    return "کپشن" in words and "خودکار" in words
 
 
 async def receive_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -4479,11 +4496,23 @@ async def receive_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     if is_auto_caption_menu_text(text):
         context.user_data["waiting"] = None
-        await update.message.reply_text(" ", reply_markup=ReplyKeyboardRemove())
-        await update.message.reply_text(
-            "📝 مدیریت کپشن خودکار\n\nاز این بخش می‌تونی قالب کپشن کانال اصلی و آرشیوهای فول آرشیو رو تنظیم کنی.",
-            reply_markup=auto_caption_menu_keyboard(),
-        )
+        context.user_data.pop("auto_caption_channel_id", None)
+        try:
+            # Hide the reply keyboard (space + remove is the reliable pattern for mixed reply/inline)
+            await update.message.reply_text("\u200b", reply_markup=ReplyKeyboardRemove())
+        except TelegramError:
+            pass
+        try:
+            await update.message.reply_text(
+                "📝 مدیریت کپشن خودکار\n\nاز این بخش می‌تونی قالب کپشن کانال اصلی و آرشیوهای فول آرشیو رو تنظیم کنی.",
+                reply_markup=auto_caption_menu_keyboard(),
+            )
+        except TelegramError as e:
+            print("Auto Caption menu open error:", repr(e))
+            await update.message.reply_text(
+                "📝 مدیریت کپشن خودکار\n\nنوع کانال را انتخاب کن:",
+                reply_markup=auto_caption_menu_keyboard(),
+            )
         return
     if text in {"🎡 گردونه آرتیست‌ها", "گردونه آرتیست‌ها", "🎯 Archive Roulette", "Archive Roulette"}:
         context.user_data["waiting"] = None
