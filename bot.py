@@ -242,8 +242,9 @@ ADMIN_IDS = _parse_admin_ids(os.getenv("ADMIN_IDS", ""))
 MAX_SIZE = 20 * 1024 * 1024
 DATA_DIR = Path(os.getenv("DATA_DIR", "data"))
 DEFAULTS_FILE = DATA_DIR / "user_defaults.json"
-VERSION = "v10.0.1"
+VERSION = "v10.0.2"
 VERSION_CHANGES = [
+    "رفع خطای escape در عبارت منظم تشخیص دکمه کپشن خودکار؛ اکنون متن فارسی و ایموجی به‌درستی نرمال‌سازی می‌شوند",
     "رفع عدم تشخیص دکمه کپشن خودکار در منوی اصلی با پشتیبانی از ترتیب متفاوت نمایش ایموجی و متن فارسی",
     "افزودن کپشن خودکار HTML برای کانال اصلی و آرشیوهای Dynamic AF",
     "مدیریت کپشن عمومی و اختصاصی آرشیوها با همگام‌سازی مستقیم Dynamic AF",
@@ -4452,7 +4453,7 @@ def is_auto_caption_menu_text(value: str) -> bool:
     """Match the Auto Caption reply-keyboard button despite RTL/emoji ordering."""
     raw = str(value or "").strip()
     # Ignore emoji, punctuation, bidi controls and spacing; compare the Persian label.
-    normalized = re.sub(r"[^\\w\\u0600-\\u06FF]+", "", raw, flags=re.UNICODE)
+    normalized = re.sub(r"[^\w\u0600-\u06FF]+", "", raw, flags=re.UNICODE)
     normalized = normalized.replace("_", "")
     return normalized in {"کپشنخودکار", "خودکارکپشن"}
 
