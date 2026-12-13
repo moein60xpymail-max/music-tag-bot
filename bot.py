@@ -242,8 +242,9 @@ ADMIN_IDS = _parse_admin_ids(os.getenv("ADMIN_IDS", ""))
 MAX_SIZE = 20 * 1024 * 1024
 DATA_DIR = Path(os.getenv("DATA_DIR", "data"))
 DEFAULTS_FILE = DATA_DIR / "user_defaults.json"
-VERSION = "v10.0.0"
+VERSION = "v10.0.1"
 VERSION_CHANGES = [
+    "رفع عدم تشخیص دکمه کپشن خودکار در منوی اصلی با پشتیبانی از ترتیب متفاوت نمایش ایموجی و متن فارسی",
     "افزودن کپشن خودکار HTML برای کانال اصلی و آرشیوهای Dynamic AF",
     "مدیریت کپشن عمومی و اختصاصی آرشیوها با همگام‌سازی مستقیم Dynamic AF",
     "تشخیص Unreleased Track و نمایش آن در قالب نقل‌قول تلگرام",
@@ -4447,6 +4448,15 @@ async def clear_active_prompt(update, context):
             pass
 
 
+def is_auto_caption_menu_text(value: str) -> bool:
+    """Match the Auto Caption reply-keyboard button despite RTL/emoji ordering."""
+    raw = str(value or "").strip()
+    # Ignore emoji, punctuation, bidi controls and spacing; compare the Persian label.
+    normalized = re.sub(r"[^\\w\\u0600-\\u06FF]+", "", raw, flags=re.UNICODE)
+    normalized = normalized.replace("_", "")
+    return normalized in {"کپشنخودکار", "خودکارکپشن"}
+
+
 async def receive_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text = update.message.text.strip() if update.message.text else ""
 
@@ -4466,7 +4476,7 @@ async def receive_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if text == "💿 حالت آلبوم":
         await album_command(update, context)
         return
-    if text == "📝 کپشن خودکار":
+    if is_auto_caption_menu_text(text):
         context.user_data["waiting"] = None
         await update.message.reply_text(" ", reply_markup=ReplyKeyboardRemove())
         await update.message.reply_text(
