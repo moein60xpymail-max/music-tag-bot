@@ -242,8 +242,9 @@ ADMIN_IDS = _parse_admin_ids(os.getenv("ADMIN_IDS", ""))
 MAX_SIZE = 20 * 1024 * 1024
 DATA_DIR = Path(os.getenv("DATA_DIR", "data"))
 DEFAULTS_FILE = DATA_DIR / "user_defaults.json"
-VERSION = "v10.0.3"
+VERSION = "v10.0.4"
 VERSION_CHANGES = [
+    "اتصال Auto Caption به مسیر ارسال خودکار Archive Mode؛ هر آهنگ صف آرشیو اکنون کپشن HTML صحیح (عمومی FA / اختصاصی / اصلی) را دریافت می‌کند",
     "تقویت تشخیص دکمه «📝 کپشن خودکار» با پشتیبانی کامل از ترتیب ایموجی، کاراکترهای نامرئی، فاصله‌های متفاوت و تطبیق مبتنی بر کلمات کلیدی فارسی",
     "ایمن‌سازی باز شدن منوی کپشن خودکار در برابر خطاهای ارسال پیام و پاک‌سازی وضعیت waiting",
     "رفع خطای escape در عبارت منظم تشخیص دکمه کپشن خودکار؛ اکنون متن فارسی و ایموجی به‌درستی نرمال‌سازی می‌شوند",
@@ -3069,6 +3070,33 @@ async def auto_archive_worker(context, user_id: int, chat_id: int, status_messag
                         prepared_thumb.close()
                     except Exception as cover_exc:
                         print("auto archive thumbnail preparation error:", repr(cover_exc))
+                # Apply Auto Caption (same logic as AF / media-group paths).
+                # Archive Mode dest is normally FA; use main only when dest matches AF slot 1.
+                caption_mode = "fa"
+                try:
+                    main_ch = get_af_channel(context, "1", user_id)
+                    if main_ch and int(main_ch.get("chat_id", 0)) == int(dest["chat_id"]):
+                        caption_mode = "main"
+                except Exception:
+                    caption_mode = "fa"
+                artist_for_caption = (
+                    final_tags.get("artist")
+                    or final_tags.get("albumartist")
+                    or item.get("performer")
+                    or ""
+                )
+                if caption_mode == "main":
+                    try:
+                        await ensure_dynamic_archive_link(bot, user_id, artist_for_caption)
+                    except Exception as link_exc:
+                        print("auto archive ensure_dynamic_archive_link error:", repr(link_exc))
+                caption = build_auto_caption(
+                    user_id,
+                    int(dest["chat_id"]),
+                    str(tmp_path),
+                    artist_for_caption,
+                    caption_mode,
+                )
                 while True:
                     try:
                         thumb_upload = None
@@ -3083,6 +3111,8 @@ async def auto_archive_worker(context, user_id: int, chat_id: int, status_messag
                                 performer=None if final_tags.get("artist") in (None, "", "—") else final_tags.get("artist"),
                                 duration=int(item.get("duration") or 0) or None,
                                 thumbnail=thumb_upload,
+                                caption=caption,
+                                parse_mode=ParseMode.HTML if caption else None,
                             )
                         break
                     except RetryAfter as flood:
