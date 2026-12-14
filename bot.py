@@ -242,8 +242,11 @@ ADMIN_IDS = _parse_admin_ids(os.getenv("ADMIN_IDS", ""))
 MAX_SIZE = 20 * 1024 * 1024
 DATA_DIR = Path(os.getenv("DATA_DIR", "data"))
 DEFAULTS_FILE = DATA_DIR / "user_defaults.json"
-VERSION = "v10.0.5"
+VERSION = "v10.0.6"
 VERSION_CHANGES = [
+    "یکپارچه‌سازی مرحله تعیین و تأیید هنرمند هدف برای هر دو مسیر دریافت فهرست (متن تلگرام و فایل TXT)",
+    "اصلاح نگهداری شناسه پیام مرحله هنرمند تا پیام قبلی ویرایش شود و پیام‌های اضافی باقی نمانند",
+    "اصلاح نمایش خط‌های جدید و نرمال‌سازی فاصله‌های نام هنرمند",
     "افزودن مرحله تعیین و تأیید هنرمند هدف پیش از انتخاب روش Archive Mode و استفاده از آن در شرط سوم Other Album",
     "اتصال Auto Caption به مسیر ارسال خودکار Archive Mode؛ هر آهنگ صف آرشیو اکنون کپشن HTML صحیح (عمومی FA / اختصاصی / اصلی) را دریافت می‌کند",
     "تقویت تشخیص دکمه «📝 کپشن خودکار» با پشتیبانی کامل از ترتیب ایموجی، کاراکترهای نامرئی، فاصله‌های متفاوت و تطبیق مبتنی بر کلمات کلیدی فارسی",
@@ -4104,18 +4107,29 @@ async def receive_audio(update: Update, context: ContextTypes.DEFAULT_TYPE):
             payload=bytes(raw).decode("utf-8-sig").split("---DATA---",1)[-1].strip()
             manifest=json.loads(payload)
             if manifest.get("format")!="archive-v1" or not isinstance(manifest.get("tracks"),list) or not manifest["tracks"]: raise ValueError()
-            context.user_data["archive"]={"phase":"queue","sources":{"source_a":[],"source_b":[]},"queue":[dict(x,status="pending") for x in manifest["tracks"]],"cursor":0}
-            context.user_data["waiting"]=None
+            tracks = manifest["tracks"]
+            if not tracks or len(tracks) > 1000:
+                raise ValueError("تعداد آهنگ‌های فهرست معتبر نیست.")
+            context.user_data["archive"]={"phase":"queue","sources":{"source_a":[],"source_b":[]},"queue":[dict(x,status="pending") for x in tracks],"cursor":0}
+            context.user_data["waiting"]="archive_target_artist"
             prompt_id = context.user_data.pop("archive_input_prompt_id", None)
-            prompt_text = f"✅ فهرست آهنگ دریافت شد: {len(manifest['tracks'])} آهنگ\nروش آرشیو را انتخاب کن:"
+            prompt_text = (
+                f"✅ فهرست آهنگ دریافت شد: {len(tracks)} آهنگ\\n\\n"
+                "نام هنرمند اصلی این آرشیو را وارد کن: "
+                "این نام برای تشخیص Other Album استفاده می‌شود."
+            )
+            prompt_kb = InlineKeyboardMarkup([[InlineKeyboardButton("🔙 بازگشت به منوی آرشیو", callback_data="arch:artist_back")]])
             if prompt_id:
                 try:
                     await context.bot.edit_message_text(chat_id=message.chat_id, message_id=prompt_id,
-                        text=prompt_text, reply_markup=archive_intake_mode_keyboard())
+                        text=prompt_text, reply_markup=prompt_kb)
+                    context.user_data["archive_artist_prompt_id"] = prompt_id
                 except Exception:
-                    await message.reply_text(prompt_text, reply_markup=archive_intake_mode_keyboard())
+                    sent = await message.reply_text(prompt_text, reply_markup=prompt_kb)
+                    context.user_data["archive_artist_prompt_id"] = sent.message_id
             else:
-                await message.reply_text(prompt_text, reply_markup=archive_intake_mode_keyboard())
+                sent = await message.reply_text(prompt_text, reply_markup=prompt_kb)
+                context.user_data["archive_artist_prompt_id"] = sent.message_id
         except Exception as exc:
             await message.reply_text(f"خواندن فایل فهرست ناموفق بود: {exc}")
         return
@@ -5326,14 +5340,14 @@ async def receive_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await update.message.reply_text("متن فهرست معتبر نیست. کل متن خروجی بررسی منابع را بدون تغییر ارسال کن.")
         return
     if waiting == "archive_target_artist":
-        artist_name = re.sub(r"\\s+", " ", text).strip()
+        artist_name = re.sub(r"\s+", " ", text).strip()
         if not artist_name or len(artist_name) > 120:
             await update.message.reply_text("نام هنرمند معتبر نیست؛ دوباره وارد کن.")
             return
         context.user_data["archive_pending_target_artist"] = artist_name
         context.user_data["waiting"] = None
         prompt_id = context.user_data.pop("archive_artist_prompt_id", None)
-        confirm_text = f"نام هنرمند انتخاب‌شده: «{artist_name}»\\nآیا مطمئنی؟"
+        confirm_text = f"نام هنرمند انتخاب‌شده: «{artist_name}»\nآیا مطمئنی؟"
         kb = InlineKeyboardMarkup([
             [InlineKeyboardButton("✅ مطمئنم", callback_data="arch:artist_confirm"),
              InlineKeyboardButton("✏️ اصلاح نام", callback_data="arch:artist_edit")],
@@ -5344,9 +5358,11 @@ async def receive_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 await context.bot.edit_message_text(chat_id=update.effective_chat.id, message_id=prompt_id,
                     text=confirm_text, reply_markup=kb)
             except Exception:
-                await update.message.reply_text(confirm_text, reply_markup=kb)
+                sent = await update.message.reply_text(confirm_text, reply_markup=kb)
+                context.user_data["archive_artist_prompt_id"] = sent.message_id
         else:
-            await update.message.reply_text(confirm_text, reply_markup=kb)
+            sent = await update.message.reply_text(confirm_text, reply_markup=kb)
+            context.user_data["archive_artist_prompt_id"] = sent.message_id
         return
     if waiting == "scanner_threshold":
         try:
@@ -7377,7 +7393,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             archive_state["target_artist"] = chosen_artist
             context.user_data["archive"] = archive_state
             await safe_edit_message_text(query.message,
-                f"✅ هنرمند هدف ثبت شد: {chosen_artist}\\n\\nحالا روش آرشیو را انتخاب کن:",
+                f"✅ هنرمند هدف ثبت شد: {chosen_artist}\n\nحالا روش آرشیو را انتخاب کن:",
                 reply_markup=archive_intake_mode_keyboard())
             return
         if data in ("arch:mode:auto", "arch:mode:manual"):
