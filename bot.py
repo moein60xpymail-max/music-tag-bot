@@ -242,8 +242,9 @@ ADMIN_IDS = _parse_admin_ids(os.getenv("ADMIN_IDS", ""))
 MAX_SIZE = 20 * 1024 * 1024
 DATA_DIR = Path(os.getenv("DATA_DIR", "data"))
 DEFAULTS_FILE = DATA_DIR / "user_defaults.json"
-VERSION = "v10.0.4"
+VERSION = "v10.0.5"
 VERSION_CHANGES = [
+    "افزودن مرحله تعیین و تأیید هنرمند هدف پیش از انتخاب روش Archive Mode و استفاده از آن در شرط سوم Other Album",
     "اتصال Auto Caption به مسیر ارسال خودکار Archive Mode؛ هر آهنگ صف آرشیو اکنون کپشن HTML صحیح (عمومی FA / اختصاصی / اصلی) را دریافت می‌کند",
     "تقویت تشخیص دکمه «📝 کپشن خودکار» با پشتیبانی کامل از ترتیب ایموجی، کاراکترهای نامرئی، فاصله‌های متفاوت و تطبیق مبتنی بر کلمات کلیدی فارسی",
     "ایمن‌سازی باز شدن منوی کپشن خودکار در برابر خطاهای ارسال پیام و پاک‌سازی وضعیت waiting",
@@ -2879,7 +2880,7 @@ def archive_start_keyboard():
     ])
 
 
-def _archive_other_album(tags: dict, defaults: dict) -> bool:
+def _archive_other_album(tags: dict, defaults: dict, target_artist: str = '') -> bool:
     title = str(tags.get("title") or "").strip()
     album = str(tags.get("album") or "").strip()
     album_artist = str(tags.get("albumartist") or "").strip()
@@ -2888,7 +2889,7 @@ def _archive_other_album(tags: dict, defaults: dict) -> bool:
         track_no = int(re.match(r"\s*(\d+)", track_raw).group(1))
     except Exception:
         return False
-    target = str(defaults.get("artist") or defaults.get("albumartist") or "").strip()
+    target = str(target_artist or "").strip()
     if not (album and title and normalize_name(album) != normalize_name(title)):
         return False
     if not (2 <= track_no <= 30):
@@ -3029,7 +3030,8 @@ async def auto_archive_worker(context, user_id: int, chat_id: int, status_messag
                 cover_backup = get_cover(str(tmp_path))
                 target_defaults = dict(album_defaults)
                 target_defaults.update({k: v for k, v in single_defaults.items() if v not in (None, "")})
-                is_other = _archive_other_album(original_tags, target_defaults)
+                archive_target_artist = str(archive.get("target_artist") or "").strip()
+                is_other = _archive_other_album(original_tags, target_defaults, archive_target_artist)
                 if is_other:
                     # Preserve exactly Album, Track Number, Album Artist; defaults control Year and Disc.
                     protected = {k: original_tags.get(k) for k in ("album", "track", "albumartist")}
@@ -5304,19 +5306,47 @@ async def receive_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             tracks = manifest["tracks"]
             if not tracks or len(tracks) > 1000: raise ValueError()
             context.user_data["archive"] = {"phase":"queue", "sources":{"source_a":[],"source_b":[]}, "queue":[dict(x, status="pending") for x in tracks], "cursor":0}
-            context.user_data["waiting"] = None
+            context.user_data["waiting"] = "archive_target_artist"
             prompt_id = context.user_data.pop("archive_input_prompt_id", None)
-            prompt_text = f"✅ فهرست آهنگ دریافت شد: {len(tracks)} آهنگ\nروش آرشیو را انتخاب کن:"
+            prompt_text = (
+                f"✅ فهرست آهنگ دریافت شد: {len(tracks)} آهنگ\\n\\n"
+                "نام هنرمند اصلی این آرشیو را وارد کن: "
+                "این نام برای تشخیص Other Album استفاده می‌شود."
+            )
+            prompt_kb = InlineKeyboardMarkup([[InlineKeyboardButton("🔙 بازگشت به منوی آرشیو", callback_data="arch:artist_back")]])
             if prompt_id:
                 try:
                     await context.bot.edit_message_text(chat_id=update.effective_chat.id, message_id=prompt_id,
-                        text=prompt_text, reply_markup=archive_intake_mode_keyboard())
+                        text=prompt_text, reply_markup=prompt_kb)
                 except Exception:
-                    await update.message.reply_text(prompt_text, reply_markup=archive_intake_mode_keyboard())
+                    await update.message.reply_text(prompt_text, reply_markup=prompt_kb)
             else:
-                await update.message.reply_text(prompt_text, reply_markup=archive_intake_mode_keyboard())
+                await update.message.reply_text(prompt_text, reply_markup=prompt_kb)
         except Exception:
             await update.message.reply_text("متن فهرست معتبر نیست. کل متن خروجی بررسی منابع را بدون تغییر ارسال کن.")
+        return
+    if waiting == "archive_target_artist":
+        artist_name = re.sub(r"\\s+", " ", text).strip()
+        if not artist_name or len(artist_name) > 120:
+            await update.message.reply_text("نام هنرمند معتبر نیست؛ دوباره وارد کن.")
+            return
+        context.user_data["archive_pending_target_artist"] = artist_name
+        context.user_data["waiting"] = None
+        prompt_id = context.user_data.pop("archive_artist_prompt_id", None)
+        confirm_text = f"نام هنرمند انتخاب‌شده: «{artist_name}»\\nآیا مطمئنی؟"
+        kb = InlineKeyboardMarkup([
+            [InlineKeyboardButton("✅ مطمئنم", callback_data="arch:artist_confirm"),
+             InlineKeyboardButton("✏️ اصلاح نام", callback_data="arch:artist_edit")],
+            [InlineKeyboardButton("🔙 بازگشت", callback_data="arch:artist_back")],
+        ])
+        if prompt_id:
+            try:
+                await context.bot.edit_message_text(chat_id=update.effective_chat.id, message_id=prompt_id,
+                    text=confirm_text, reply_markup=kb)
+            except Exception:
+                await update.message.reply_text(confirm_text, reply_markup=kb)
+        else:
+            await update.message.reply_text(confirm_text, reply_markup=kb)
         return
     if waiting == "scanner_threshold":
         try:
@@ -7326,6 +7356,29 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             context.user_data["archive_input_prompt_id"] = query.message.message_id
             await safe_edit_message_text(query.message, "متن کامل خروجی مرحله «بررسی آهنگ‌های منابع» را ارسال کن.",
                 reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 منوی آرشیو", callback_data="arch:menu")]]))
+            return
+        if data == "arch:artist_edit":
+            context.user_data["waiting"] = "archive_target_artist"
+            await safe_edit_message_text(query.message, "نام هنرمند اصلی این آرشیو را دوباره وارد کن:",
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 بازگشت", callback_data="arch:artist_back")]]))
+            return
+        if data == "arch:artist_back":
+            context.user_data["waiting"] = None
+            context.user_data.pop("archive_pending_target_artist", None)
+            await safe_edit_message_text(query.message, "عملیات آرشیو لغو شد. از منوی آرشیو دوباره ورودی بررسی منابع را ارسال کن.",
+                reply_markup=archive_keyboard())
+            return
+        if data == "arch:artist_confirm":
+            chosen_artist = str(context.user_data.pop("archive_pending_target_artist", "")).strip()
+            if not chosen_artist:
+                await query.answer("نام هنرمند پیدا نشد؛ دوباره واردش کن.", show_alert=True)
+                return
+            archive_state = context.user_data.get("archive") or {}
+            archive_state["target_artist"] = chosen_artist
+            context.user_data["archive"] = archive_state
+            await safe_edit_message_text(query.message,
+                f"✅ هنرمند هدف ثبت شد: {chosen_artist}\\n\\nحالا روش آرشیو را انتخاب کن:",
+                reply_markup=archive_intake_mode_keyboard())
             return
         if data in ("arch:mode:auto", "arch:mode:manual"):
             context.user_data["archive_mode"] = "auto" if data.endswith("auto") else "manual"
