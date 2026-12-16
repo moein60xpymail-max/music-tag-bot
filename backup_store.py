@@ -25,6 +25,7 @@ INCLUDE_RELATIVE = [
     "auto_forward_channels.json",
     "dynamic_af_channels.json",
     "auto_captions.json",
+    "full_archive_counts.json",
     "artist_mappings.json",
     "poster_settings.json",
     "audio_scanner_settings.json",

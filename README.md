@@ -1,4 +1,31 @@
-# Music Tag Bot v10.0.0\n\n## v10.0.0 — Auto Caption + Dynamic Archive Linking\n\n- Adds configurable HTML captions for the main Playnist channel and Dynamic AF archives.\n- Supports one shared FA caption plus per-archive overrides, automatically using the live Dynamic AF archive list.\n- Adds Unreleased Track quote rendering based on the MP3 Album tag.\n- Adds artist archive links to the main-channel caption when the artist matches a registered Dynamic AF archive.\n- Reorganizes the main reply keyboard and fixes literal `\\\\n` output in Dynamic AF registration confirmation.\n- Includes auto-caption settings in full backups.\n\nSee `CHANGELOG_v10.0.0.md` and `TEST_REPORT_v10.0.0.md`.\n\n---\n\n# Music Tag Bot v9.2.0
+## v10.1.0 — Full Archive counters + multi-artist links
+
+- `/facounts` registers each Full Archive info post once and maintains album/music counts after successful Dynamic AF delivery.
+- Counter records and managed message IDs are included in full Backup & Restore.
+- Main-channel captions can display all matching Full Archive links in Artist-tag order.
+- `/version` shows only the current release changes.
+
+See `CHANGELOG_v10.1.0.md` and `TEST_REPORT_v10.1.0.md`.
+
+---
+
+# Music Tag Bot v10.1.0
+
+## v10.0.0 — Auto Caption + Dynamic Archive Linking
+
+- Adds configurable HTML captions for the main Playnist channel and Dynamic AF archives.
+- Supports one shared FA caption plus per-archive overrides, automatically using the live Dynamic AF archive list.
+- Adds Unreleased Track quote rendering based on the MP3 Album tag.
+- Adds artist archive links to the main-channel caption when the artist matches a registered Dynamic AF archive.
+- Reorganizes the main reply keyboard and fixes literal `\\\
+` output in Dynamic AF registration confirmation.
+- Includes auto-caption settings in full backups.
+
+See `CHANGELOG_v10.0.0.md` and `TEST_REPORT_v10.0.0.md`.
+
+---
+
+# Music Tag Bot v9.2.0
 
 ## v9.2.0 — Artist Mapping display + separators
 
@@ -131,7 +158,8 @@ See `CHANGELOG_v8.2.1.md` for the full list of changes and remaining limitations
 
 
 ## v8.3.2 — Archive Roulette archived-list management
-- Fixed visible literal `\\n` sequences in artist-add messages.
+- Fixed visible literal `\
+` sequences in artist-add messages.
 - Added direct bulk insertion into the archived list.
 - Added paginated archived-artist deletion by inline buttons, with confirmation.
 - Added exact-name typed deletion as an alternative, also requiring confirmation.

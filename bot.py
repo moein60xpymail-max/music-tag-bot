@@ -3,6 +3,7 @@ import asyncio
 import time
 import re
 import json
+import uuid
 import shutil
 import tempfile
 from types import SimpleNamespace
@@ -22,6 +23,7 @@ import internet_lookup
 import archive_roulette
 import stats_store
 import backup_store
+import full_archive_counts
 import album_media_group
 from io import BytesIO
 
@@ -242,27 +244,12 @@ ADMIN_IDS = _parse_admin_ids(os.getenv("ADMIN_IDS", ""))
 MAX_SIZE = 20 * 1024 * 1024
 DATA_DIR = Path(os.getenv("DATA_DIR", "data"))
 DEFAULTS_FILE = DATA_DIR / "user_defaults.json"
-VERSION = "v10.0.6"
+VERSION = "v10.1.0"
 VERSION_CHANGES = [
-    "یکپارچه‌سازی مرحله تعیین و تأیید هنرمند هدف برای هر دو مسیر دریافت فهرست (متن تلگرام و فایل TXT)",
-    "اصلاح نگهداری شناسه پیام مرحله هنرمند تا پیام قبلی ویرایش شود و پیام‌های اضافی باقی نمانند",
-    "اصلاح نمایش خط‌های جدید و نرمال‌سازی فاصله‌های نام هنرمند",
-    "افزودن مرحله تعیین و تأیید هنرمند هدف پیش از انتخاب روش Archive Mode و استفاده از آن در شرط سوم Other Album",
-    "اتصال Auto Caption به مسیر ارسال خودکار Archive Mode؛ هر آهنگ صف آرشیو اکنون کپشن HTML صحیح (عمومی FA / اختصاصی / اصلی) را دریافت می‌کند",
-    "تقویت تشخیص دکمه «📝 کپشن خودکار» با پشتیبانی کامل از ترتیب ایموجی، کاراکترهای نامرئی، فاصله‌های متفاوت و تطبیق مبتنی بر کلمات کلیدی فارسی",
-    "ایمن‌سازی باز شدن منوی کپشن خودکار در برابر خطاهای ارسال پیام و پاک‌سازی وضعیت waiting",
-    "رفع خطای escape در عبارت منظم تشخیص دکمه کپشن خودکار؛ اکنون متن فارسی و ایموجی به‌درستی نرمال‌سازی می‌شوند",
-    "رفع عدم تشخیص دکمه کپشن خودکار در منوی اصلی با پشتیبانی از ترتیب متفاوت نمایش ایموجی و متن فارسی",
-    "افزودن کپشن خودکار HTML برای کانال اصلی و آرشیوهای Dynamic AF",
-    "مدیریت کپشن عمومی و اختصاصی آرشیوها با همگام‌سازی مستقیم Dynamic AF",
-    "تشخیص Unreleased Track و نمایش آن در قالب نقل‌قول تلگرام",
-    "افزودن نام لینک‌دار آرشیو هنرمند فقط در کپشن کانال اصلی",
-    "بازطراحی منوی اصلی و اصلاح نمایش خط‌های جدید در پیام‌ها",
-    "تکمیل مدیریت Dynamic Auto Forward: نمایش در منوی دستورات، حذف آرشیو و ثبت بدون سقف ثابت",
-    "تشخیص دقیق مقصد هنرمندان اصلی آلبوم و مقصد مهمان‌ها به‌صورت ترک‌به‌ترک",
-    "بازطراحی منوی Auto Forward آلبوم و انتقال انتخاب ترک‌ها به منوی جداگانه با دکمه Back",
-    "اصلاح ترتیب Media Group برای آلبوم ۱۱ آهنگی به ۷ + ۴",
-    "تکمیل Backup/Restore برای فایل‌ها و پایگاه‌های داده پایدار، از جمله Dynamic AF",
+    "افزودن مدیریت شمارنده‌های Full Archive با رابط دکمه‌ای، ثبت اولیه پیام اطلاعاتی و به‌روزرسانی خودکار پس از ارسال موفق",
+    "ذخیره اطلاعات شمارنده‌ها و شناسه پیام مدیریتی در بکاپ کامل و بازیابی آن‌ها پس از Restore",
+    "نمایش لینک تمام آرشیوهای ثبت‌شدهٔ آرتیست‌های یک ترک در کپشن کانال اصلی، با حفظ ترتیب و حذف موارد تکراری",
+    "مرتب‌سازی گزارش /version برای نمایش فقط تغییرات نسخه فعلی",
 ]
 UNRELEASED_COVER_FILE = DATA_DIR / "unreleased_track_cover.jpg"
 ADMIN_REGISTRY_FILE = DATA_DIR / "admin_registry.json"
@@ -3750,6 +3737,9 @@ async def receive_audio(update: Update, context: ContextTypes.DEFAULT_TYPE):
     message = update.effective_message
     if message is None:
         return
+    if context.user_data.get("waiting") == "full_archive_counter_template":
+        await message.reply_text("برای ثبت شمارنده، پیام متنی اطلاعات آرشیو را فوروارد یا کپی و ارسال کن.")
+        return
     if context.user_data.get("waiting") == "poster_photo":
         doc = getattr(message, "document", None)
         if doc and (getattr(doc, "mime_type", "") or "").startswith("image/"):
@@ -4332,6 +4322,9 @@ async def receive_audio(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def receive_picture(update: Update, context: ContextTypes.DEFAULT_TYPE):
     waiting = context.user_data.get("waiting")
+    if waiting == "full_archive_counter_template":
+        await update.effective_message.reply_text("برای ثبت شمارنده، پیام متنی اطلاعات آرشیو را فوروارد یا کپی و ارسال کن.")
+        return
     if waiting == "poster_photo":
         photo = update.effective_message.photo[-1] if update.effective_message.photo else None
         document = update.effective_message.document
@@ -4588,6 +4581,26 @@ async def receive_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     waiting = context.user_data.get("waiting")
+
+    # ---------- Full Archive counter template intake ----------
+    if waiting == "full_archive_counter_template":
+        if text in {"❌ لغو", "🔙 بازگشت"}:
+            context.user_data["waiting"] = None
+            context.user_data.pop("facounts_selected_chat_id", None)
+            channels = dynamic_af_channels(update.effective_user.id if update.effective_user else 0)
+            await _edit_facounts_screen(
+                context,
+                full_archive_counter_menu_text(channels, update.effective_user.id if update.effective_user else 0),
+                reply_markup=full_archive_counter_menu_keyboard(channels, update.effective_user.id if update.effective_user else 0),
+            )
+            try:
+                await update.message.delete()
+            except TelegramError:
+                pass
+            return
+        raw_template = update.message.text or ""
+        await receive_full_archive_counter_template(update, context, raw_template)
+        return
 
     # ---------- Auto Caption text input ----------
     if waiting in ("auto_caption_main", "auto_caption_fa_all", "auto_caption_fa_channel"):
@@ -5643,6 +5656,58 @@ async def receive_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     data = query.data or ""
+
+    # ---------- Full Archive counter management ----------
+    if isinstance(data, str) and data.startswith("facounts:"):
+        uid = query.from_user.id if query.from_user else 0
+        if not can_auto_forward(uid):
+            await query.answer("اجازه مدیریت شمارنده‌ها را نداری.", show_alert=True)
+            return
+        await query.answer()
+        channels = dynamic_af_channels(uid)
+        if data == "facounts:close":
+            context.user_data["waiting"] = None
+            context.user_data.pop("facounts_selected_chat_id", None)
+            context.user_data.pop("facounts_screen", None)
+            await safe_delete_message(query.message)
+            await query.message.chat.send_message("منوی اصلی", reply_markup=main_reply_keyboard())
+            return
+        if data == "facounts:menu":
+            context.user_data["waiting"] = None
+            context.user_data.pop("facounts_selected_chat_id", None)
+            await safe_edit_message_text(
+                query.message,
+                full_archive_counter_menu_text(channels, uid),
+                reply_markup=full_archive_counter_menu_keyboard(channels, uid),
+            )
+            context.user_data["facounts_screen"] = (query.message.chat_id, query.message.message_id)
+            return
+        if data.startswith("facounts:select:"):
+            try:
+                chat_id = int(data.rsplit(":", 1)[1])
+            except (TypeError, ValueError):
+                await query.answer("شناسه کانال نامعتبر است.", show_alert=True)
+                return
+            ch = next((x for x in channels if int(x.get("chat_id", 0)) == chat_id), None)
+            if not ch:
+                await safe_edit_message_text(
+                    query.message, "این آرشیو دیگر در فهرست Dynamic AF وجود ندارد.",
+                    reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 بازگشت", callback_data="facounts:menu")]]),
+                )
+                return
+            context.user_data["waiting"] = "full_archive_counter_template"
+            context.user_data["facounts_selected_chat_id"] = chat_id
+            context.user_data["facounts_screen"] = (query.message.chat_id, query.message.message_id)
+            await safe_edit_message_text(
+                query.message,
+                f"📚 ثبت شمارنده آرشیو «{ch.get('artist')}»\n\n"
+                "پیام اطلاعاتی فعلی همین کانال را فوروارد کن؛ اگر امکان فوروارد نداری، متن کاملش را کپی و ارسال کن.\n\n"
+                "ربات تعداد آلبوم‌ها و موزیک‌ها را استخراج می‌کند و یک پیام مدیریتی در کانال می‌سازد.\n"
+                "برای برگشت، دکمه زیر را بزن.",
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 بازگشت به فهرست", callback_data="facounts:menu")]]),
+            )
+            return
+        return
 
     # ---------- Auto Caption management ----------
     if data.startswith("caption:"):
@@ -8568,6 +8633,12 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             _set_status_for_slot(info, slot, status)
             label = af_destination_label(context, slot, uid)
             if status == "sent":
+                if str(slot).startswith("dyn_"):
+                    await update_full_archive_counter_after_success(
+                        context.bot, uid, int(ch["chat_id"]),
+                        tracks_delta=1,
+                        operation_id=f"single:{info.get('operation_id') or uuid.uuid4().hex}:{int(ch['chat_id'])}",
+                    )
                 extra = " (به‌صورت Document)" if detail == "document" else ""
                 await query.message.reply_text(f"✅ با موفقیت به «{label}» ارسال شد{extra}.")
             elif status == "unknown":
@@ -8720,6 +8791,11 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             _set_status_for_slot(track, key, status)
             label = dest.get("artist") or "Guest Archive"
             if status == "sent":
+                await update_full_archive_counter_after_success(
+                    context.bot, uid, chat_id,
+                    tracks_delta=1,
+                    operation_id=f"guest:{track.get('operation_id') or uuid.uuid4().hex}:{chat_id}",
+                )
                 await query.message.reply_text(f"✅ ترک «{track.get('title', '—')}» به آرشیو «{label}» ارسال شد.")
             elif status == "unknown":
                 await query.message.reply_text(f"⚠️ وضعیت ارسال به «{label}» نامشخص است؛ کانال را بررسی کن.")
@@ -8893,6 +8969,12 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 t["selected"] = False
                 if status == "sent":
                     sent_n += 1
+                    if str(slot).startswith("dyn_"):
+                        await update_full_archive_counter_after_success(
+                            context.bot, uid, int(ch["chat_id"]),
+                            tracks_delta=1,
+                            operation_id=f"album-track:{t.get('operation_id') or uuid.uuid4().hex}:{int(ch['chat_id'])}",
+                        )
                 elif status == "unknown":
                     unknown_n += 1
                 else:
@@ -8900,6 +8982,15 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 if i + 1 < len(targets):
                     await asyncio.sleep(0.35)
             context.user_data["af_album_busy"] = False
+            if str(slot).startswith("dyn_") and tracks and all(
+                _status_for_slot(track_item, slot) == "sent" for track_item in tracks
+            ):
+                album_key = str(tracks[0].get("album_operation_id") or uuid.uuid4().hex)
+                await update_full_archive_counter_after_success(
+                    context.bot, uid, int(ch["chat_id"]),
+                    albums_delta=1,
+                    operation_id=f"album-complete:{album_key}:{int(ch['chat_id'])}",
+                )
             try:
                 display_slot = str(context.user_data.get("af_album_slot") or slot)
                 await query.message.edit_reply_markup(
@@ -9189,6 +9280,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
         # Keep output available for Auto Forward until user finishes or session ends
         context.user_data["af_last_output"] = {
+            "operation_id": uuid.uuid4().hex,
             "output_path": output_path,
             "filename": filename + ".mp3",
             "title": tags.get("title") if tags.get("title") != "—" else filename,
@@ -9561,6 +9653,7 @@ async def _save_album_all_body(query, context, tracks, main_artists):
 
     # Build Auto Forward list from real output files (keep files until AF finishes)
     af_tracks = []
+    album_operation_id = uuid.uuid4().hex
     for idx, t in enumerate(tracks):
         path = t.get("path")
         if not path or not os.path.isfile(path):
@@ -9592,6 +9685,8 @@ async def _save_album_all_body(query, context, tracks, main_artists):
                 guest_seen.add(int(guest_channel["chat_id"]))
         af_tracks.append({
             "index": idx,
+            "operation_id": f"{album_operation_id}:{idx}",
+            "album_operation_id": album_operation_id,
             "title": tags.get("title") if tags.get("title") != "—" else filename,
             "artist": final_artist,
             "filename": filename + ".mp3",
@@ -9821,20 +9916,29 @@ def build_auto_caption(user_id: Optional[int], chat_id: int, output_path: str,
     else:
         return None
     parts = []
-    if caption_mode == "main":
-        matched = None
-        if artist:
-            for candidate in split_artists(str(artist)):
-                matched = dynamic_af_for_artist(user_id, candidate)
-                if matched:
-                    break
-        if matched:
-            label = escape_html(f"{matched.get('artist') or artist} Full Archive")
+    if caption_mode == "main" and artist:
+        links = []
+        seen_chat_ids = set()
+        for candidate in split_artists(str(artist)):
+            matched = dynamic_af_for_artist(user_id, candidate)
+            if not matched:
+                continue
+            try:
+                matched_id = int(matched.get("chat_id", 0))
+            except (TypeError, ValueError):
+                continue
+            if matched_id in seen_chat_ids:
+                continue
+            seen_chat_ids.add(matched_id)
             username = str(matched.get("username") or "").strip().lstrip("@")
             invite = str(matched.get("invite_link") or "").strip()
             url = f"https://t.me/{username}" if username else invite
-            if url:
-                parts.append(f'<a href="{escape_html(url)}">{label}</a>')
+            if not url:
+                continue
+            label = escape_html(f"{matched.get('artist') or candidate} Full Archive")
+            links.append(f'<a href="{escape_html(url)}">{label}</a>')
+        if links:
+            parts.append("\n".join(links))
     try:
         album_value = str((get_tags(output_path) or {}).get("album") or "").strip()
         if normalize_name(album_value) == normalize_name("Unreleased Track"):
@@ -9851,6 +9955,301 @@ def dynamic_af_channels(user_id: Optional[int]) -> list:
         return []
     entries = load_dynamic_af_data().get(str(int(user_id)), [])
     return [x for x in entries if isinstance(x, dict) and x.get("chat_id") and x.get("artist")]
+
+
+def full_archive_counter_menu_text(channels: list, user_id: int) -> str:
+    records = full_archive_counts.list_records(DATA_DIR, user_id)
+    lines = ["📊 مدیریت شمارنده‌های Full Archive", "", "آرشیو موردنظر را انتخاب کن:"]
+    for i, ch in enumerate(channels, 1):
+        rec = records.get(str(int(ch.get("chat_id", 0)))) or {}
+        if rec:
+            status = f"ثبت‌شده · 📼 {rec.get('albums', 0)} · 🎵 {rec.get('tracks', 0)}"
+        else:
+            status = "نیازمند ثبت پیام اطلاعاتی"
+        lines.append(f"{i}. {ch.get('artist') or 'Archive'} — {status}")
+    if not channels:
+        lines.append("هنوز آرشیوی در Dynamic AF ثبت نشده است.")
+    lines.append("")
+    lines.append("برای ثبت اولیه، آرشیو را انتخاب و پیام اطلاعاتی فعلی آن را فوروارد کن.")
+    return "\n".join(lines)
+
+
+def full_archive_counter_menu_keyboard(channels: list, user_id: int) -> InlineKeyboardMarkup:
+    records = full_archive_counts.list_records(DATA_DIR, user_id)
+    rows = []
+    for ch in channels:
+        chat_id = int(ch.get("chat_id", 0))
+        artist = str(ch.get("artist") or "Archive")
+        rec = records.get(str(chat_id)) or {}
+        mark = "✅" if rec else "📝"
+        rows.append([InlineKeyboardButton(
+            f"{mark} {artist[:48]}",
+            callback_data=f"facounts:select:{chat_id}",
+        )])
+    rows.append([InlineKeyboardButton("🔄 تازه‌سازی فهرست", callback_data="facounts:menu")])
+    rows.append([InlineKeyboardButton("🔙 بازگشت به منوی اصلی", callback_data="facounts:close")])
+    return InlineKeyboardMarkup(rows)
+
+
+async def full_archive_counts_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user = update.effective_user
+    message = update.effective_message
+    if not user or not message:
+        return
+    if not can_auto_forward(user.id):
+        await message.reply_text("🔒 فقط مالک یا ادمین Auto Forward می‌تواند شمارنده‌های Full Archive را مدیریت کند.")
+        return
+    channels = dynamic_af_channels(user.id)
+    screen_text = full_archive_counter_menu_text(channels, user.id)
+    screen_markup = full_archive_counter_menu_keyboard(channels, user.id)
+    existing = context.user_data.get("facounts_screen")
+    sent = None
+    if existing and int(existing[0]) == int(message.chat_id):
+        try:
+            await context.bot.edit_message_text(
+                chat_id=int(existing[0]), message_id=int(existing[1]),
+                text=screen_text, reply_markup=screen_markup,
+            )
+            sent = SimpleNamespace(chat_id=int(existing[0]), message_id=int(existing[1]))
+        except BadRequest as exc:
+            if "message is not modified" in str(exc).lower():
+                sent = SimpleNamespace(chat_id=int(existing[0]), message_id=int(existing[1]))
+            else:
+                try:
+                    await context.bot.delete_message(chat_id=int(existing[0]), message_id=int(existing[1]))
+                except TelegramError:
+                    pass
+        except (TimedOut, NetworkError) as exc:
+            print("Full Archive counter menu reopen status unknown:", repr(exc))
+            sent = SimpleNamespace(chat_id=int(existing[0]), message_id=int(existing[1]))
+        except TelegramError:
+            try:
+                await context.bot.delete_message(chat_id=int(existing[0]), message_id=int(existing[1]))
+            except TelegramError:
+                pass
+    if sent is None:
+        sent = await message.reply_text(screen_text, reply_markup=screen_markup)
+    context.user_data["facounts_screen"] = (sent.chat_id, sent.message_id)
+    context.user_data["waiting"] = None
+    context.user_data.pop("facounts_selected_chat_id", None)
+    try:
+        await message.delete()
+    except TelegramError:
+        pass
+
+
+async def _edit_facounts_screen(context, text: str, reply_markup=None):
+    target = context.user_data.get("facounts_screen")
+    if target:
+        try:
+            await context.bot.edit_message_text(
+                chat_id=int(target[0]), message_id=int(target[1]),
+                text=text, reply_markup=reply_markup,
+            )
+            return
+        except BadRequest as exc:
+            if "message is not modified" in str(exc).lower():
+                return
+            try:
+                await context.bot.delete_message(chat_id=int(target[0]), message_id=int(target[1]))
+            except TelegramError:
+                pass
+        except (TimedOut, NetworkError) as exc:
+            print("Full Archive counter screen edit status unknown:", repr(exc))
+            return
+        except TelegramError:
+            try:
+                await context.bot.delete_message(chat_id=int(target[0]), message_id=int(target[1]))
+            except TelegramError:
+                pass
+    chat = context.user_data.get("facounts_screen")
+    if chat:
+        try:
+            sent = await context.bot.send_message(chat_id=int(chat[0]), text=text, reply_markup=reply_markup)
+            context.user_data["facounts_screen"] = (sent.chat_id, sent.message_id)
+        except TelegramError as exc:
+            print("Full Archive counter screen update failed:", repr(exc))
+
+
+async def publish_full_archive_counter(bot, user_id: int, chat_id: int) -> None:
+    record = full_archive_counts.get_record(DATA_DIR, user_id, chat_id)
+    if not record:
+        return
+    try:
+        text = full_archive_counts.render_info_text(
+            record.get("template", ""), int(record.get("albums", 0)), int(record.get("tracks", 0))
+        )
+    except Exception as exc:
+        print("Full Archive counter render failed:", repr(exc))
+        return
+    old_id = record.get("managed_message_id")
+    if old_id:
+        try:
+            await bot.edit_message_text(chat_id=int(chat_id), message_id=int(old_id), text=text)
+            return
+        except (TimedOut, NetworkError) as exc:
+            print("Full Archive counter edit status unknown; retry on a later update:", repr(exc))
+            return
+        except BadRequest as exc:
+            if "message is not modified" in str(exc).lower():
+                return
+            print("Full Archive counter edit failed; will replace:", repr(exc))
+        except TelegramError as exc:
+            print("Full Archive counter edit failed; will replace:", repr(exc))
+    try:
+        sent = await bot.send_message(chat_id=int(chat_id), text=text)
+        full_archive_counts.set_managed_message_id(DATA_DIR, user_id, chat_id, sent.message_id)
+        if old_id and int(old_id) != int(sent.message_id):
+            try:
+                await bot.delete_message(chat_id=int(chat_id), message_id=int(old_id))
+            except TelegramError as exc:
+                print("Old Full Archive counter message could not be deleted:", repr(exc))
+    except TelegramError as exc:
+        print("Full Archive counter replacement send failed:", repr(exc))
+
+
+async def update_full_archive_counter_after_success(
+    bot, user_id: Optional[int], chat_id: int, *,
+    albums_delta: int = 0, tracks_delta: int = 0, operation_id: str,
+) -> None:
+    if not user_id or not operation_id:
+        return
+    # Only registered Dynamic AF Full Archive channels are eligible.
+    if not any(int(x.get("chat_id", 0)) == int(chat_id) for x in dynamic_af_channels(user_id)):
+        return
+    try:
+        changed, _record = full_archive_counts.apply_delta(
+            DATA_DIR, user_id, chat_id,
+            albums_delta=albums_delta, tracks_delta=tracks_delta,
+            operation_id=operation_id,
+        )
+        if changed:
+            await publish_full_archive_counter(bot, int(user_id), int(chat_id))
+    except Exception as exc:
+        print("Full Archive counter update failed after successful forward:", repr(exc))
+
+
+async def receive_full_archive_counter_template(update: Update, context: ContextTypes.DEFAULT_TYPE, text: str):
+    message = update.effective_message
+    user = update.effective_user
+    if not message or not user:
+        return
+    try:
+        chat_id = int(context.user_data.get("facounts_selected_chat_id") or 0)
+    except (TypeError, ValueError):
+        chat_id = 0
+    selected = next((x for x in dynamic_af_channels(user.id)
+                     if int(x.get("chat_id", 0)) == chat_id), None)
+    if not selected:
+        context.user_data["waiting"] = None
+        await _edit_facounts_screen(
+            context, "این آرشیو دیگر در فهرست Dynamic AF وجود ندارد.",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 بازگشت به فهرست", callback_data="facounts:menu")]]),
+        )
+        return
+    parsed = full_archive_counts.parse_info_text(text)
+    if not parsed:
+        await _edit_facounts_screen(
+            context,
+            f"❌ نتوانستم هر دو شمارنده را از پیام «{selected.get('artist')}» استخراج کنم.\n\n"
+            "پیام باید شامل خط تعداد آلبوم‌ها و خط تعداد موزیک‌ها باشد. دوباره همان پیام را فوروارد یا متنش را ارسال کن.",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 بازگشت به فهرست", callback_data="facounts:menu")]]),
+        )
+        try:
+            await message.delete()
+        except TelegramError:
+            pass
+        return
+    origin = getattr(message, "forward_origin", None)
+    origin_chat = getattr(origin, "chat", None)
+    origin_chat_id = getattr(origin_chat, "id", None)
+    origin_message_id = getattr(origin, "message_id", None)
+    if origin_chat_id is not None and int(origin_chat_id) != chat_id:
+        await _edit_facounts_screen(
+            context,
+            f"❌ پیام فورواردشده از کانال دیگری است، نه آرشیو «{selected.get('artist')}».\n\n"
+            "پیام درست را فوروارد کن یا متن آن را کپی و ارسال کن.",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 بازگشت به فهرست", callback_data="facounts:menu")]]),
+        )
+        try:
+            await message.delete()
+        except TelegramError:
+            pass
+        return
+    try:
+        bot_chat = await context.bot.get_chat(chat_id)
+        me = await context.bot.get_me()
+        member = await context.bot.get_chat_member(chat_id, me.id)
+        status = getattr(member, "status", None)
+        can_post = status == "creator" or (
+            status == "administrator" and bool(getattr(member, "can_post_messages", False))
+        )
+        if status not in ("administrator", "creator") or not can_post:
+            raise RuntimeError("ربات باید در کانال ادمین و دارای مجوز Post Messages باشد.")
+        sent = await context.bot.send_message(chat_id=chat_id, text=text)
+    except Exception as exc:
+        await _edit_facounts_screen(
+            context,
+            f"❌ ثبت پیام در کانال «{selected.get('artist')}» انجام نشد.\n{exc}\n\n"
+            "دسترسی ادمین و مجوز ارسال پیام را بررسی کن.",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 بازگشت به فهرست", callback_data="facounts:menu")]]),
+        )
+        try:
+            await message.delete()
+        except TelegramError:
+            pass
+        return
+
+    try:
+        full_archive_counts.set_record(
+            DATA_DIR, user.id, chat_id,
+            template=text,
+            albums=parsed["albums"],
+            tracks=parsed["tracks"],
+            managed_message_id=sent.message_id,
+            source_chat_id=origin_chat_id,
+            source_message_id=origin_message_id,
+        )
+    except Exception as exc:
+        try:
+            await context.bot.delete_message(chat_id=chat_id, message_id=sent.message_id)
+        except TelegramError:
+            pass
+        await _edit_facounts_screen(
+            context, f"❌ پیام در کانال ارسال شد اما ذخیره اطلاعات محلی ناموفق بود: {exc}",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 بازگشت به فهرست", callback_data="facounts:menu")]]),
+        )
+        return
+
+    old_post_removed = False
+    if origin_chat_id is not None and origin_message_id is not None and int(origin_chat_id) == chat_id:
+        try:
+            await context.bot.delete_message(chat_id=chat_id, message_id=int(origin_message_id))
+            old_post_removed = True
+        except TelegramError as exc:
+            print("Original Full Archive info post could not be deleted:", repr(exc))
+    context.user_data["waiting"] = None
+    context.user_data.pop("facounts_selected_chat_id", None)
+    try:
+        await message.delete()
+    except TelegramError:
+        pass
+    channels = dynamic_af_channels(user.id)
+    tail = (
+        "\nپیام قبلی کانال حذف و با نسخه مدیریتی جایگزین شد."
+        if old_post_removed else
+        "\nنسخه مدیریتی ثبت شد؛ اگر پیام قبلی هنوز در کانال هست، آن را دستی حذف کن."
+    )
+    await _edit_facounts_screen(
+        context,
+        f"✅ شمارنده «{selected.get('artist')}» ثبت شد.\n"
+        f"📼 آلبوم‌ها: {parsed['albums']}\n🎵 موزیک‌ها: {parsed['tracks']}\n"
+        f"پیام مدیریتی: ثبت شد.{tail}\n\n"
+        "برای آرشیو بعدی، از فهرست انتخاب کن.",
+        reply_markup=full_archive_counter_menu_keyboard(channels, user.id),
+    )
+
+
 
 
 def _dynamic_artist_name(title: str) -> str:
@@ -10277,34 +10676,36 @@ async def stage_one_track_to_source1(bot, source1_chat_id: int, track: dict) -> 
 
 
 async def ensure_dynamic_archive_link(bot, user_id: Optional[int], artist: Optional[str]) -> None:
-    """Best-effort cache of a private Dynamic AF invite link for main-channel captions."""
+    """Best-effort cache invite links for every registered artist in an Artist tag."""
     if not user_id or not artist:
         return
-    matched = None
-    for candidate in split_artists(str(artist)):
-        matched = dynamic_af_for_artist(user_id, candidate)
-        if matched:
-            break
-    if not matched or matched.get("username") or matched.get("invite_link") or matched.get("invite_link_attempted"):
+    candidates = split_artists(str(artist))
+    if not candidates:
         return
-    try:
-        invite_link = await bot.export_chat_invite_link(int(matched["chat_id"]))
-        attempted = True
-    except TelegramError as exc:
-        print("Could not create private archive invite link:", repr(exc))
-        invite_link = ""
-        attempted = True
-    try:
-        store = load_dynamic_af_data()
-        for entry in store.get(str(int(user_id)), []):
-            if int(entry.get("chat_id", 0)) == int(matched["chat_id"]):
-                if invite_link:
-                    entry["invite_link"] = invite_link
-                entry["invite_link_attempted"] = attempted
-                break
-        save_dynamic_af_data(store)
-    except Exception as exc:
-        print("Could not save private archive invite link:", repr(exc))
+    store = load_dynamic_af_data()
+    entries = store.get(str(int(user_id)), [])
+    changed = False
+    for candidate in candidates:
+        matched = next((entry for entry in entries
+                        if _dynamic_artist_match(entry.get("artist", ""), candidate)), None)
+        if not matched:
+            continue
+        if matched.get("username") or matched.get("invite_link") or matched.get("invite_link_attempted"):
+            continue
+        try:
+            invite_link = await bot.export_chat_invite_link(int(matched["chat_id"]))
+        except TelegramError as exc:
+            print("Could not create private archive invite link:", repr(exc))
+            invite_link = ""
+        matched["invite_link_attempted"] = True
+        if invite_link:
+            matched["invite_link"] = invite_link
+        changed = True
+    if changed:
+        try:
+            save_dynamic_af_data(store)
+        except Exception as exc:
+            print("Could not save private archive invite links:", repr(exc))
 
 
 async def send_mg_group_to_dest(bot, dest_chat_id: int, staged_tracks: list, *, user_id: int, dest_slot: str) -> tuple:
@@ -10507,6 +10908,11 @@ async def run_album_media_group_pipeline(
     if not store.groups_all_sent(op_id):
         return f"ارسال ناقص. موفق {sent_g} | ناموفق {failed_g} | نامشخص {unknown_g}"
 
+    await update_full_archive_counter_after_success(
+        context.bot, owner_id, int(dest_chat_id),
+        albums_delta=1, tracks_delta=len(track_payloads),
+        operation_id=f"media-group-album:{op_id}",
+    )
     store.set_operation_status(op_id, album_media_group.ST_CLEANUP_PENDING)
     ok, cleanup_msg = await cleanup_source1_for_op(context.bot, store, op_id)
     sizes = [len(json.loads(g["track_indexes_json"])) for g in store.get_groups(op_id)]
@@ -10927,6 +11333,7 @@ def main():
             BotCommand("setchannel1", "📢 تنظیم کانال اصلی AF"),
             BotCommand("setchannel2", "📢 تنظیم کانال Full Archive AF"),
             BotCommand("dynamicaf", "✨ مدیریت آرشیوهای Dynamic Auto Forward"),
+            BotCommand("facounts", "📊 مدیریت شمارنده‌های Full Archive"),
             BotCommand("addsource", "📥 افزودن کانال منبع"),
             BotCommand("sources", "📋 وضعیت منابع"),
             BotCommand("channelstatus", "ℹ️ وضعیت کانال‌ها"),
@@ -10972,6 +11379,7 @@ def main():
     app.add_handler(CommandHandler("setchannel1", setchannel1_command))
     app.add_handler(CommandHandler("setchannel2", setchannel2_command))
     app.add_handler(CommandHandler("dynamicaf", dynamicaf_command))
+    app.add_handler(CommandHandler("facounts", full_archive_counts_command))
     app.add_handler(CommandHandler("addsource", addsource_command))
     app.add_handler(CommandHandler("sources", sources_command))
     app.add_handler(CommandHandler("channelstatus", channelstatus_command))
