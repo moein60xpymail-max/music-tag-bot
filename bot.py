@@ -244,12 +244,10 @@ ADMIN_IDS = _parse_admin_ids(os.getenv("ADMIN_IDS", ""))
 MAX_SIZE = 20 * 1024 * 1024
 DATA_DIR = Path(os.getenv("DATA_DIR", "data"))
 DEFAULTS_FILE = DATA_DIR / "user_defaults.json"
-VERSION = "v10.1.0"
+VERSION = "v10.1.1"
 VERSION_CHANGES = [
-    "افزودن مدیریت شمارنده‌های Full Archive با رابط دکمه‌ای، ثبت اولیه پیام اطلاعاتی و به‌روزرسانی خودکار پس از ارسال موفق",
-    "ذخیره اطلاعات شمارنده‌ها و شناسه پیام مدیریتی در بکاپ کامل و بازیابی آن‌ها پس از Restore",
-    "نمایش لینک تمام آرشیوهای ثبت‌شدهٔ آرتیست‌های یک ترک در کپشن کانال اصلی، با حفظ ترتیب و حذف موارد تکراری",
-    "مرتب‌سازی گزارش /version برای نمایش فقط تغییرات نسخه فعلی",
+    "پیام شمارنده Full Archive پس از ارسال موفق هر آهنگ یا آلبوم به‌صورت پیام جدید منتشر می‌شود تا همیشه آخرین پیام کانال باقی بماند",
+    "پیام شمارنده قبلی فقط پس از ایجاد موفق پیام جدید حذف می‌شود؛ در صورت شکست ارسال، شمارنده قبلی حفظ می‌شود",
 ]
 UNRELEASED_COVER_FILE = DATA_DIR / "unreleased_track_cover.jpg"
 ADMIN_REGISTRY_FILE = DATA_DIR / "admin_registry.json"
@@ -10072,6 +10070,7 @@ async def _edit_facounts_screen(context, text: str, reply_markup=None):
 
 
 async def publish_full_archive_counter(bot, user_id: int, chat_id: int) -> None:
+    """Publish a fresh counter post after forwarded content so it remains the channel's newest post."""
     record = full_archive_counts.get_record(DATA_DIR, user_id, chat_id)
     if not record:
         return
@@ -10082,30 +10081,29 @@ async def publish_full_archive_counter(bot, user_id: int, chat_id: int) -> None:
     except Exception as exc:
         print("Full Archive counter render failed:", repr(exc))
         return
+
     old_id = record.get("managed_message_id")
-    if old_id:
-        try:
-            await bot.edit_message_text(chat_id=int(chat_id), message_id=int(old_id), text=text)
-            return
-        except (TimedOut, NetworkError) as exc:
-            print("Full Archive counter edit status unknown; retry on a later update:", repr(exc))
-            return
-        except BadRequest as exc:
-            if "message is not modified" in str(exc).lower():
-                return
-            print("Full Archive counter edit failed; will replace:", repr(exc))
-        except TelegramError as exc:
-            print("Full Archive counter edit failed; will replace:", repr(exc))
+    # Send the replacement as a NEW post (never edit in place): this makes it
+    # newer than the newly-forwarded track/album and therefore the channel tail.
     try:
         sent = await bot.send_message(chat_id=int(chat_id), text=text)
-        full_archive_counts.set_managed_message_id(DATA_DIR, user_id, chat_id, sent.message_id)
-        if old_id and int(old_id) != int(sent.message_id):
-            try:
-                await bot.delete_message(chat_id=int(chat_id), message_id=int(old_id))
-            except TelegramError as exc:
-                print("Old Full Archive counter message could not be deleted:", repr(exc))
     except TelegramError as exc:
+        # Keep the old counter visible if Telegram rejects the replacement.
         print("Full Archive counter replacement send failed:", repr(exc))
+        return
+
+    try:
+        full_archive_counts.set_managed_message_id(DATA_DIR, user_id, chat_id, sent.message_id)
+    except Exception as exc:
+        print("Full Archive counter message ID save failed:", repr(exc))
+
+    # Delete the previous managed post only after the new one exists. If deletion
+    # is denied, the fresh counter is still the newest channel message.
+    if old_id and int(old_id) != int(sent.message_id):
+        try:
+            await bot.delete_message(chat_id=int(chat_id), message_id=int(old_id))
+        except TelegramError as exc:
+            print("Old Full Archive counter message could not be deleted:", repr(exc))
 
 
 async def update_full_archive_counter_after_success(
