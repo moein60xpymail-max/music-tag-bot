@@ -244,10 +244,13 @@ ADMIN_IDS = _parse_admin_ids(os.getenv("ADMIN_IDS", ""))
 MAX_SIZE = 20 * 1024 * 1024
 DATA_DIR = Path(os.getenv("DATA_DIR", "data"))
 DEFAULTS_FILE = DATA_DIR / "user_defaults.json"
-VERSION = "v10.1.1"
+VERSION = "v10.2.0"
 VERSION_CHANGES = [
-    "پیام شمارنده Full Archive پس از ارسال موفق هر آهنگ یا آلبوم به‌صورت پیام جدید منتشر می‌شود تا همیشه آخرین پیام کانال باقی بماند",
-    "پیام شمارنده قبلی فقط پس از ایجاد موفق پیام جدید حذف می‌شود؛ در صورت شکست ارسال، شمارنده قبلی حفظ می‌شود",
+    "رفع مشکل اجرای مجدد /facounts؛ هر بار یک صفحه جدید و مستقل باز می‌شود",
+    "اصلاح شمارنده Full Archive برای تمام مقصدهای ثبت‌شده در Dynamic AF، حتی وقتی از مسیر کانال‌های ثابت انتخاب شده باشند",
+    "افزودن دریافت کاور آلبوم در ابتدای Album Mode و انتشار کاور همراه Album Summary پیش از آهنگ‌ها",
+    "پین‌کردن پیام کاور پس از تکمیل موفق ارسال تمام ترک‌های آلبوم، در صورت داشتن مجوز",
+    "کاور و متن Album Summary در شمارنده به‌عنوان آهنگ محاسبه نمی‌شوند",
 ]
 UNRELEASED_COVER_FILE = DATA_DIR / "unreleased_track_cover.jpg"
 ADMIN_REGISTRY_FILE = DATA_DIR / "admin_registry.json"
@@ -2148,6 +2151,11 @@ async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data["editing_album_track"] = False
     context.user_data["album_tracks"] = []
     context.user_data["main_artists"] = []
+    context.user_data.pop("album_cover_file_id", None)
+    context.user_data.pop("af_album_summary_text", None)
+    context.user_data.pop("af_album_cover_posts", None)
+    context.user_data.pop("af_album_cover_message_ids", None)
+    context.user_data.pop("af_album_cover_pinned", None)
 
     # پوشه موقت آلبوم را پاک کن
     album_folder = context.user_data.get("album_folder")
@@ -2337,14 +2345,18 @@ async def album_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data["main_artists"] = []
     context.user_data.pop("album_summary_draft", None)
     context.user_data.pop("album_summary_confirmed", None)
-    context.user_data["waiting"] = "album_main_artists"
+    context.user_data.pop("af_album_cover_posts", None)
+    context.user_data.pop("af_album_cover_message_ids", None)
+    context.user_data.pop("af_album_summary_message_ids", None)
+    context.user_data.pop("af_album_cover_pinned", None)
+    context.user_data["album_cover_file_id"] = None
+    context.user_data["waiting"] = "album_cover"
 
     sent = await send_temporary_prompt(
         update.message, context,
         "💿 **Album Mode**\n\n"
-        "اول نام هنرمند(های) اصلی آلبوم را بفرست.\n"
-        "اگر چند نفر هستند، هر نام را در یک خط جداگانه بنویس (مثل فشردن Shift+Enter).\n"
-        "مثال:\n`Yas`\n`Amir Tataloo`",
+        "اول عکس کاور آلبوم را به‌صورت Photo یا فایل تصویر بفرست.\n"
+        "بعد از دریافت کاور، نام هنرمند(های) اصلی آلبوم را می‌پرسم.",
         parse_mode=ParseMode.MARKDOWN,
         reply_markup=album_exit_keyboard(),
     )
@@ -3738,6 +3750,9 @@ async def receive_audio(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if context.user_data.get("waiting") == "full_archive_counter_template":
         await message.reply_text("برای ثبت شمارنده، پیام متنی اطلاعات آرشیو را فوروارد یا کپی و ارسال کن.")
         return
+    if context.user_data.get("waiting") == "album_cover":
+        await message.reply_text("ابتدا عکس کاور آلبوم را بفرست؛ بعد می‌توانی آهنگ‌ها را ارسال کنی.")
+        return
     if context.user_data.get("waiting") == "poster_photo":
         doc = getattr(message, "document", None)
         if doc and (getattr(doc, "mime_type", "") or "").startswith("image/"):
@@ -4320,6 +4335,28 @@ async def receive_audio(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def receive_picture(update: Update, context: ContextTypes.DEFAULT_TYPE):
     waiting = context.user_data.get("waiting")
+    if waiting == "album_cover":
+        message = update.effective_message
+        photo = message.photo[-1] if getattr(message, "photo", None) else None
+        document = getattr(message, "document", None)
+        if photo:
+            file_id = photo.file_id
+        elif document and (document.mime_type or "").startswith("image/"):
+            file_id = document.file_id
+        else:
+            await message.reply_text("❌ تصویر معتبر نیست. کاور را به‌صورت Photo یا فایل تصویر بفرست.")
+            return
+        context.user_data["album_cover_file_id"] = file_id
+        context.user_data["waiting"] = "album_main_artists"
+        await message.reply_text(
+            "✅ کاور آلبوم دریافت شد.\n\n"
+            "حالا نام هنرمند(های) اصلی آلبوم را بفرست. اگر چند نفر هستند، هر نام را در یک خط جداگانه بنویس."
+        )
+        try:
+            await message.delete()
+        except TelegramError:
+            pass
+        return
     if waiting == "full_archive_counter_template":
         await update.effective_message.reply_text("برای ثبت شمارنده، پیام متنی اطلاعات آرشیو را فوروارد یا کپی و ارسال کن.")
         return
@@ -5561,6 +5598,14 @@ async def receive_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context.user_data["album_selected"] = []
         await send_temporary_prompt(update.message, context, "حالا ترک‌های مقصد را انتخاب کن:", reply_markup=album_select_keyboard(context.user_data.get("album_tracks", []), set()))
         context.user_data["albumtools_copy_mode"] = True
+        return
+
+    if waiting == "album_cover":
+        await send_temporary_prompt(
+            update.message, context,
+            "برای ادامه Album Mode ابتدا عکس کاور آلبوم را به‌صورت Photo یا فایل تصویر بفرست.",
+            reply_markup=album_exit_keyboard(),
+        )
         return
 
     # هنرمندان اصلی آلبوم
@@ -8631,12 +8676,11 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             _set_status_for_slot(info, slot, status)
             label = af_destination_label(context, slot, uid)
             if status == "sent":
-                if str(slot).startswith("dyn_"):
-                    await update_full_archive_counter_after_success(
-                        context.bot, uid, int(ch["chat_id"]),
-                        tracks_delta=1,
-                        operation_id=f"single:{info.get('operation_id') or uuid.uuid4().hex}:{int(ch['chat_id'])}",
-                    )
+                await update_full_archive_counter_after_success(
+                    context.bot, uid, int(ch["chat_id"]),
+                    tracks_delta=1,
+                    operation_id=f"single:{info.get('operation_id') or uuid.uuid4().hex}:{int(ch['chat_id'])}",
+                )
                 extra = " (به‌صورت Document)" if detail == "document" else ""
                 await query.message.reply_text(f"✅ با موفقیت به «{label}» ارسال شد{extra}.")
             elif status == "unknown":
@@ -8938,6 +8982,12 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             targets = [t for t in targets if _status_for_slot(t, slot) != "sent"]
             targets = sorted(targets, key=lambda t: (t.get("index") is None, t.get("index", 0)))
             sent_n = failed_n = unknown_n = 0
+            if not await ensure_album_cover_posted(context.bot, context, int(ch["chat_id"])):
+                context.user_data["af_album_busy"] = False
+                await query.message.reply_text(
+                    "❌ ارسال کاور آلبوم ناموفق بود؛ برای حفظ ترتیب، ارسال آهنگ‌ها شروع نشد. دوباره تلاش کن."
+                )
+                return
             for i, t in enumerate(targets):
                 if _status_for_slot(t, slot) == "sent":
                     continue
@@ -8967,12 +9017,11 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 t["selected"] = False
                 if status == "sent":
                     sent_n += 1
-                    if str(slot).startswith("dyn_"):
-                        await update_full_archive_counter_after_success(
-                            context.bot, uid, int(ch["chat_id"]),
-                            tracks_delta=1,
-                            operation_id=f"album-track:{t.get('operation_id') or uuid.uuid4().hex}:{int(ch['chat_id'])}",
-                        )
+                    await update_full_archive_counter_after_success(
+                        context.bot, uid, int(ch["chat_id"]),
+                        tracks_delta=1,
+                        operation_id=f"album-track:{t.get('operation_id') or uuid.uuid4().hex}:{int(ch['chat_id'])}",
+                    )
                 elif status == "unknown":
                     unknown_n += 1
                 else:
@@ -8980,7 +9029,8 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 if i + 1 < len(targets):
                     await asyncio.sleep(0.35)
             context.user_data["af_album_busy"] = False
-            if str(slot).startswith("dyn_") and tracks and all(
+            expected_track_count = int(context.user_data.get("af_album_expected_track_count") or len(tracks))
+            if tracks and len(tracks) == expected_track_count and all(
                 _status_for_slot(track_item, slot) == "sent" for track_item in tracks
             ):
                 album_key = str(tracks[0].get("album_operation_id") or uuid.uuid4().hex)
@@ -8988,6 +9038,9 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     context.bot, uid, int(ch["chat_id"]),
                     albums_delta=1,
                     operation_id=f"album-complete:{album_key}:{int(ch['chat_id'])}",
+                )
+                await pin_album_cover_if_complete(
+                    context.bot, context, int(ch["chat_id"]), slot, uid
                 )
             try:
                 display_slot = str(context.user_data.get("af_album_slot") or slot)
@@ -9557,6 +9610,88 @@ async def show_album_summary_draft(message, context):
     ]))
 
 
+def album_summary_text_for_forward(context, tracks):
+    """Use the exact existing Album Summary builder and its confirmed edits."""
+    summary_data = context.user_data.get("album_summary_confirmed") or context.user_data.get("album_summary_draft")
+    if summary_data:
+        entries = [dict(x) for x in summary_data.get("entries", [])]
+        album_name = summary_data.get("album_name", "")
+    else:
+        entries = album_summary_entries(context)
+        album_names = []
+        for item in tracks:
+            path = item.get("path")
+            if path and os.path.isfile(path):
+                name = (get_tags(path).get("album", "") or "").strip()
+                if name and name != "—" and name not in album_names:
+                    album_names.append(name)
+        album_name = " / ".join(album_names)
+    return build_album_summary_text(
+        entries, context.user_data.get("main_artists", []), album_name
+    )
+
+
+async def ensure_album_cover_posted(bot, context, chat_id: int) -> bool:
+    """Post album artwork + the same Album Summary once per destination, before tracks."""
+    cover_file_id = context.user_data.get("album_cover_file_id")
+    if not cover_file_id:
+        return True
+    posts = context.user_data.setdefault("af_album_cover_posts", {})
+    key = str(int(chat_id))
+    if posts.get(key):
+        return True
+    summary = str(context.user_data.get("af_album_summary_text") or "").strip()
+    if not summary:
+        summary = "📊 Album Summary"
+    try:
+        # Telegram photo captions are limited to 1024 characters.
+        if len(summary) <= 1024:
+            sent = await bot.send_photo(
+                chat_id=int(chat_id), photo=cover_file_id,
+                caption=summary, parse_mode=ParseMode.MARKDOWN,
+            )
+        else:
+            sent = await bot.send_photo(
+                chat_id=int(chat_id), photo=cover_file_id,
+                caption="📊 Album Summary",
+            )
+            # Preserve the complete summary when Telegram's caption limit is exceeded.
+            summary_message = await bot.send_message(
+                chat_id=int(chat_id), text=summary, parse_mode=ParseMode.MARKDOWN
+            )
+            context.user_data.setdefault("af_album_summary_message_ids", {})[key] = int(summary_message.message_id)
+        posts[key] = int(sent.message_id)
+        context.user_data.setdefault("af_album_cover_message_ids", {})[key] = int(sent.message_id)
+        return True
+    except Exception as exc:
+        print("Album cover forwarding failed:", repr(exc))
+        return False
+
+
+async def pin_album_cover_if_complete(bot, context, chat_id: int, slot: str, user_id: int) -> None:
+    tracks = context.user_data.get("af_album_tracks") or []
+    if not tracks or not all(_status_for_slot(item, slot) == "sent" for item in tracks):
+        return
+    message_id = (context.user_data.get("af_album_cover_message_ids") or {}).get(str(int(chat_id)))
+    if not message_id:
+        return
+    pinned = context.user_data.setdefault("af_album_cover_pinned", {})
+    if pinned.get(str(int(chat_id))):
+        return
+    try:
+        await bot.pin_chat_message(
+            chat_id=int(chat_id), message_id=int(message_id), disable_notification=True
+        )
+        summary_id = (context.user_data.get("af_album_summary_message_ids") or {}).get(str(int(chat_id)))
+        if summary_id:
+            await bot.pin_chat_message(
+                chat_id=int(chat_id), message_id=int(summary_id), disable_notification=True
+            )
+        pinned[str(int(chat_id))] = True
+    except TelegramError as exc:
+        print("Album cover/summary pin failed (check can_pin_messages permission):", repr(exc))
+
+
 async def save_album_all(query, context):
     tracks = context.user_data.get("album_tracks", [])
     main_artists = context.user_data.get("main_artists", [])
@@ -9698,7 +9833,13 @@ async def _save_album_all_body(query, context, tracks, main_artists):
             "selected_slots": {"1": False, "2": False},
         })
     context.user_data["af_album_tracks"] = af_tracks
+    context.user_data["af_album_expected_track_count"] = len(tracks)
     context.user_data["af_album_main_artists"] = album_main_artists
+    context.user_data["af_album_summary_text"] = album_summary_text_for_forward(context, tracks)
+    context.user_data["af_album_cover_posts"] = {}
+    context.user_data["af_album_cover_message_ids"] = {}
+    context.user_data["af_album_summary_message_ids"] = {}
+    context.user_data["af_album_cover_pinned"] = {}
     context.user_data["af_album_busy"] = False
     context.user_data["af_album_view"] = "main"
     uid = query.from_user.id if query.from_user else None
@@ -10001,32 +10142,16 @@ async def full_archive_counts_command(update: Update, context: ContextTypes.DEFA
     screen_text = full_archive_counter_menu_text(channels, user.id)
     screen_markup = full_archive_counter_menu_keyboard(channels, user.id)
     existing = context.user_data.get("facounts_screen")
-    sent = None
-    if existing and int(existing[0]) == int(message.chat_id):
+    # Each /facounts invocation starts a fresh screen. Never edit a stale screen
+    # from an earlier session; remove it only as UI cleanup when possible.
+    if existing:
         try:
-            await context.bot.edit_message_text(
-                chat_id=int(existing[0]), message_id=int(existing[1]),
-                text=screen_text, reply_markup=screen_markup,
+            await context.bot.delete_message(
+                chat_id=int(existing[0]), message_id=int(existing[1])
             )
-            sent = SimpleNamespace(chat_id=int(existing[0]), message_id=int(existing[1]))
-        except BadRequest as exc:
-            if "message is not modified" in str(exc).lower():
-                sent = SimpleNamespace(chat_id=int(existing[0]), message_id=int(existing[1]))
-            else:
-                try:
-                    await context.bot.delete_message(chat_id=int(existing[0]), message_id=int(existing[1]))
-                except TelegramError:
-                    pass
-        except (TimedOut, NetworkError) as exc:
-            print("Full Archive counter menu reopen status unknown:", repr(exc))
-            sent = SimpleNamespace(chat_id=int(existing[0]), message_id=int(existing[1]))
         except TelegramError:
-            try:
-                await context.bot.delete_message(chat_id=int(existing[0]), message_id=int(existing[1]))
-            except TelegramError:
-                pass
-    if sent is None:
-        sent = await message.reply_text(screen_text, reply_markup=screen_markup)
+            pass
+    sent = await message.reply_text(screen_text, reply_markup=screen_markup)
     context.user_data["facounts_screen"] = (sent.chat_id, sent.message_id)
     context.user_data["waiting"] = None
     context.user_data.pop("facounts_selected_chat_id", None)
