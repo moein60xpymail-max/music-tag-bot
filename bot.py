@@ -244,7 +244,7 @@ ADMIN_IDS = _parse_admin_ids(os.getenv("ADMIN_IDS", ""))
 MAX_SIZE = 20 * 1024 * 1024
 DATA_DIR = Path(os.getenv("DATA_DIR", "data"))
 DEFAULTS_FILE = DATA_DIR / "user_defaults.json"
-VERSION = "v10.2.0"
+VERSION = "v10.2.1"
 VERSION_CHANGES = [
     "رفع مشکل اجرای مجدد /facounts؛ هر بار یک صفحه جدید و مستقل باز می‌شود",
     "اصلاح شمارنده Full Archive برای تمام مقصدهای ثبت‌شده در Dynamic AF، حتی وقتی از مسیر کانال‌های ثابت انتخاب شده باشند",
@@ -4348,14 +4348,24 @@ async def receive_picture(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         context.user_data["album_cover_file_id"] = file_id
         context.user_data["waiting"] = "album_main_artists"
-        await message.reply_text(
-            "✅ کاور آلبوم دریافت شد.\n\n"
-            "حالا نام هنرمند(های) اصلی آلبوم را بفرست. اگر چند نفر هستند، هر نام را در یک خط جداگانه بنویس."
-        )
+        # Remove the cover-upload prompt so the previous Album Mode tab does not linger.
+        old_prompt_id = context.user_data.pop("active_prompt_message_id", None)
+        old_prompt_chat = context.user_data.pop("active_prompt_chat_id", None)
         try:
             await message.delete()
         except TelegramError:
             pass
+        if old_prompt_id and old_prompt_chat:
+            try:
+                await context.bot.delete_message(chat_id=old_prompt_chat, message_id=int(old_prompt_id))
+            except TelegramError:
+                pass
+        next_prompt = await send_temporary_chat_prompt(
+            message.chat, context,
+            "✅ کاور آلبوم دریافت شد.\n\n"
+            "حالا نام هنرمند(های) اصلی آلبوم را بفرست. اگر چند نفر هستند، هر نام را در یک خط جداگانه بنویس."
+        )
+        nav_set_message(context, next_prompt.message_id)
         return
     if waiting == "full_archive_counter_template":
         await update.effective_message.reply_text("برای ثبت شمارنده، پیام متنی اطلاعات آرشیو را فوروارد یا کپی و ارسال کن.")
@@ -8906,6 +8916,13 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 return
             context.user_data["af_album_busy"] = True
             try:
+                # Match the single-track AF flow: cover + the exact Album Summary
+                # must be posted to the chosen destination before any audio group.
+                if not await ensure_album_cover_posted(context.bot, context, int(dest["chat_id"])):
+                    await query.message.reply_text(
+                        "❌ ارسال کاور/خلاصه آلبوم ناموفق بود؛ برای حفظ ترتیب، ارسال Media Group شروع نشد. دوباره تلاش کن."
+                    )
+                    return
                 summary = await run_album_media_group_pipeline(
                     context,
                     owner_id=uid,
@@ -8916,6 +8933,19 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     progress_message=query.message,
                 )
                 await query.message.reply_text(summary)
+                # Pin only after the complete album (not merely a selected subset)
+                # has been delivered successfully to this destination.
+                expected_count = int(context.user_data.get("af_album_expected_track_count") or len(tracks))
+                if (tracks and len(tracks) == expected_count and
+                        all(_status_for_slot(item, slot) == "sent" for item in tracks)):
+                    album_key = str(tracks[0].get("album_operation_id") or uuid.uuid4().hex)
+                    await update_full_archive_counter_after_success(
+                        context.bot, uid, int(dest["chat_id"]), albums_delta=1,
+                        operation_id=f"album-complete:{album_key}:{int(dest['chat_id'])}",
+                    )
+                    await pin_album_cover_if_complete(
+                        context.bot, context, int(dest["chat_id"]), slot, uid
+                    )
             except Exception as exc:
                 print("album MG pipeline error:", repr(exc))
                 await query.message.reply_text(f"❌ خطای Media Group: {exc}")
@@ -10926,6 +10956,8 @@ async def run_album_media_group_pipeline(
             "duration": t.get("duration"),
             "output_path": t.get("output_path"),
             "cover": t.get("cover"),
+            "operation_id": t.get("operation_id"),
+            "album_operation_id": t.get("album_operation_id"),
         })
     op_id = store.create_operation(
         owner_id=owner_id,
@@ -11004,12 +11036,22 @@ async def run_album_media_group_pipeline(
         )
         if status == "sent":
             store.set_group_status(op_id, int(g["group_index"]), album_media_group.ST_SENT)
-            # mark per-track AF status for UI
+            # Mark each audio track and count it with the same stable ID used by
+            # the single-track AF route. Cover and summary messages are never counted.
             for ti in idxs:
                 for t in targets:
                     if int(t.get("index", -1)) == int(ti):
                         _set_status_for_slot(t, dest_slot, "sent")
                         t["selected"] = False
+                        stable_track_id = t.get("operation_id") or next(
+                            (x.get("operation_id") for x in track_payloads if int(x.get("index", -1)) == int(ti)),
+                            None,
+                        )
+                        if stable_track_id:
+                            await update_full_archive_counter_after_success(
+                                context.bot, owner_id, int(dest_chat_id), tracks_delta=1,
+                                operation_id=f"album-track:{stable_track_id}:{int(dest_chat_id)}",
+                            )
             sent_g += 1
         elif status == "unknown":
             store.set_group_status(op_id, int(g["group_index"]), album_media_group.ST_UNKNOWN, str(detail))
@@ -11031,11 +11073,9 @@ async def run_album_media_group_pipeline(
     if not store.groups_all_sent(op_id):
         return f"ارسال ناقص. موفق {sent_g} | ناموفق {failed_g} | نامشخص {unknown_g}"
 
-    await update_full_archive_counter_after_success(
-        context.bot, owner_id, int(dest_chat_id),
-        albums_delta=1, tracks_delta=len(track_payloads),
-        operation_id=f"media-group-album:{op_id}",
-    )
+    # Album count is intentionally handled by the caller only when every
+    # original album track is confirmed sent. This pipeline counts audio tracks
+    # individually above, with stable IDs, and never counts cover/summary posts.
     store.set_operation_status(op_id, album_media_group.ST_CLEANUP_PENDING)
     ok, cleanup_msg = await cleanup_source1_for_op(context.bot, store, op_id)
     sizes = [len(json.loads(g["track_indexes_json"])) for g in store.get_groups(op_id)]
