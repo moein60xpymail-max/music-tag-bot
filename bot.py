@@ -6,6 +6,8 @@ import json
 import uuid
 import shutil
 import tempfile
+import threading
+import secrets
 from types import SimpleNamespace
 import html as html_module
 from pathlib import Path
@@ -25,6 +27,7 @@ import stats_store
 import backup_store
 import full_archive_counts
 import album_media_group
+import playnist_sync
 from io import BytesIO
 
 from PIL import Image
@@ -40,6 +43,7 @@ from telegram import (
     BotCommand,
     CopyTextButton,
     InputMediaAudio,
+    WebAppInfo,
 )
 from telegram.ext import (
     Application,
@@ -244,8 +248,10 @@ ADMIN_IDS = _parse_admin_ids(os.getenv("ADMIN_IDS", ""))
 MAX_SIZE = 20 * 1024 * 1024
 DATA_DIR = Path(os.getenv("DATA_DIR", "data"))
 DEFAULTS_FILE = DATA_DIR / "user_defaults.json"
-VERSION = "v10.2.1"
+VERSION = "v10.3.1"
 VERSION_CHANGES = [
+    "افزودن همگام‌سازی امن آمار و آرشیوها با Playnist API؛ بدون انتقال دیتای اصلی بات",
+    "افزودن ورود یک‌بارمصرف و پنج‌دقیقه‌ای مینی‌اپ از طریق /appcode",
     "رفع مشکل اجرای مجدد /facounts؛ هر بار یک صفحه جدید و مستقل باز می‌شود",
     "اصلاح شمارنده Full Archive برای تمام مقصدهای ثبت‌شده در Dynamic AF، حتی وقتی از مسیر کانال‌های ثابت انتخاب شده باشند",
     "افزودن دریافت کاور آلبوم در ابتدای Album Mode و انتشار کاور همراه Album Summary پیش از آهنگ‌ها",
@@ -11476,16 +11482,67 @@ async def error_handler(update, context):
     traceback.print_exception(type(err), err, err.__traceback__)
 
 
+
+async def miniapp_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Open the private Playnist Telegram Mini App."""
+    user = update.effective_user
+    if not user or int(user.id) != int(OWNER_ID):
+        if update.effective_message:
+            await update.effective_message.reply_text("این بخش فقط برای مالک ربات فعال است.")
+        return
+    url = (os.getenv("MINI_APP_URL") or "").strip()
+    if not url.startswith("https://"):
+        if update.effective_message:
+            await update.effective_message.reply_text(
+                "آدرس HTTPS مینی‌اپ هنوز تنظیم نشده است. ابتدا پوشه miniapp را روی یک هاست استاتیک منتشر کن و سپس آدرس آن را در متغیر MINI_APP_URL قرار بده."
+            )
+        return
+    keyboard = InlineKeyboardMarkup([[
+        InlineKeyboardButton("🎵 باز کردن Playnist", web_app=WebAppInfo(url=url))
+    ]])
+    await update.effective_message.reply_text(
+        "🎧 *Playnist Manager*\n\nمدیریت و مرور آرشیو موسیقی در تلگرام.",
+        reply_markup=keyboard, parse_mode=ParseMode.MARKDOWN,
+    )
+
+async def appcode_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user = update.effective_user
+    message = update.effective_message
+    chat = update.effective_chat
+    if not user or not message:
+        return
+    if int(user.id) != int(OWNER_ID):
+        await message.reply_text("این بخش فقط برای مالک ربات فعال است.")
+        return
+    if not chat or chat.type != "private":
+        await message.reply_text("برای امنیت، /appcode را فقط در گفت‌وگوی خصوصی بات اجرا کن.")
+        return
+    code = f"{secrets.randbelow(900_000) + 100_000:06d}"
+    if not playnist_sync.publish_login_code(user.id, code, ttl_seconds=300):
+        await message.reply_text("اتصال API هنوز آماده نیست یا همگام‌سازی ناموفق بود؛ کد صادر نشد.")
+        return
+    await message.reply_text(
+        "🔐 کد اتصال Playnist Manager\n\n"
+        f"`{code}`\n\n"
+        "این کد فقط یک‌بار قابل استفاده است و ۵ دقیقه اعتبار دارد. آن را برای کسی نفرست.",
+        parse_mode=ParseMode.MARKDOWN,
+    )
+
+
 def main():
     if not TOKEN:
         raise RuntimeError("BOT_TOKEN environment variable is missing!")
 
     ensure_data_dir()
+    if OWNER_ID and os.getenv("PLAYNIST_API_URL"):
+        playnist_sync.start_snapshot_loop(DATA_DIR, OWNER_ID, interval=60)
 
     async def post_init(application):
         # Commands shown in Telegram's built-in menu button.
         await application.bot.set_my_commands([
             BotCommand("start", "🏠 شروع و نمایش منوی اصلی"),
+            BotCommand("app", "🎵 بازکردن Playnist Mini App"),
+            BotCommand("appcode", "🔐 کد اتصال Playnist Manager"),
             BotCommand("single", "🎧 فعال‌کردن حالت آهنگ تکی"),
             BotCommand("album", "💿 شروع حالت آلبوم"),
             BotCommand("archive", "📚 بازکردن آرشیو موسیقی"),
@@ -11527,6 +11584,8 @@ def main():
     app.add_handler(TypeHandler(Update, membership_gate), group=-1)
 
     app.add_handler(CommandHandler("start", start))
+    app.add_handler(CommandHandler("app", miniapp_command))
+    app.add_handler(CommandHandler("appcode", appcode_command))
     app.add_handler(CommandHandler("single", single_mode_command))
     app.add_handler(CommandHandler("archive", archive_start))
     app.add_handler(CommandHandler("cancel", cancel))

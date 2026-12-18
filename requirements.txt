@@ -2,3 +2,5 @@ python-telegram-bot==21.10
 mutagen==1.47.0
 Pillow>=10.0.0
 music-tag
+
+httpx>=0.27,<1.0
