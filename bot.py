@@ -11490,11 +11490,19 @@ async def playnist_import_intake(update: Update, context: ContextTypes.DEFAULT_T
     chat=update.effective_chat
     if not message or not chat or chat.type != 'channel':
         return
+    print(f"PLAYNIST_IMPORT_DIAG: received channel_post chat_id={chat.id} message_id={getattr(message, 'message_id', 0)}")
+    record_path = DATA_DIR/'playnist_import_channel.json'
     try:
-        record=json.loads((DATA_DIR/'playnist_import_channel.json').read_text(encoding='utf-8'))
-        if int(record.get('chat_id',0)) != int(chat.id):
-            return
-    except Exception:
+        record=json.loads(record_path.read_text(encoding='utf-8'))
+    except Exception as exc:
+        print(f"PLAYNIST_IMPORT_DIAG: registration file missing/unreadable path={record_path.name} error={type(exc).__name__}: {exc}")
+        return
+    try:
+        registered_id = int(record.get('chat_id',0))
+    except (TypeError, ValueError):
+        registered_id = 0
+    if registered_id != int(chat.id):
+        print(f"PLAYNIST_IMPORT_DIAG: channel mismatch received={chat.id} registered={registered_id}")
         return
     kind=''; file_id=''; unique=''; title=''; performer=''; filename=''; mime=''
     if message.photo:
@@ -11508,12 +11516,16 @@ async def playnist_import_intake(update: Update, context: ContextTypes.DEFAULT_T
     elif message.text or message.caption:
         kind='summary'
     else:
+        print(f"PLAYNIST_IMPORT_DIAG: ignored unsupported post chat_id={chat.id} message_id={message.message_id}")
         return
+    print(f"PLAYNIST_IMPORT_DIAG: classified kind={kind} chat_id={chat.id} message_id={message.message_id} title={title!r} filename={filename!r}")
     ok=playnist_sync.publish_import_event(
         OWNER_ID,chat.id,message.message_id,kind,file_id,unique,title,performer,filename,
         message.caption or message.text or '',mime)
-    if not ok:
-        print(f'PLAYNIST_IMPORT_INTAKE_FAILED: channel={chat.id} message={message.message_id}')
+    if ok:
+        print(f"PLAYNIST_IMPORT_DIAG: API accepted kind={kind} message_id={message.message_id}")
+    else:
+        print(f"PLAYNIST_IMPORT_INTAKE_FAILED: API publish returned false kind={kind} channel={chat.id} message={message.message_id}")
 
 async def playnist_import_channel_forward(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Register the owner's Playnist Import channel from a forwarded channel post."""

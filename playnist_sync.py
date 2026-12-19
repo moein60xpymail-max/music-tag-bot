@@ -105,7 +105,9 @@ def publish_import_event(user_id: int, chat_id: int, message_id: int, kind: str,
                          mime_type: str = '') -> bool:
     base=os.getenv('PLAYNIST_API_URL','').strip().rstrip('/')
     secret=os.getenv('PLAYNIST_SYNC_SECRET','').strip()
-    if not base or len(secret)<32: return False
+    if not base or len(secret)<32:
+        print(f'PLAYNIST_IMPORT_EVENT_CONFIG_ERROR: api_url_set={bool(base)} sync_secret_length={len(secret)}')
+        return False
     payload={'user_id':int(user_id),'chat_id':int(chat_id),'message_id':int(message_id),
              'kind':kind,'file_id':file_id,'file_unique_id':file_unique_id,'title':title,
              'performer':performer,'file_name':file_name,'caption':caption,'mime_type':mime_type}
@@ -113,7 +115,10 @@ def publish_import_event(user_id: int, chat_id: int, message_id: int, kind: str,
         with httpx.Client(timeout=15.0) as client:
             r=client.post(base+'/internal/v1/import/event',
                 headers={'X-Playnist-Sync-Key':secret},json=payload)
-            r.raise_for_status()
+            if r.is_error:
+                print(f'PLAYNIST_IMPORT_EVENT_HTTP_ERROR: status={r.status_code} body={r.text[:1000]}')
+                r.raise_for_status()
+        print(f'PLAYNIST_IMPORT_EVENT_OK: status={r.status_code} kind={kind} message_id={message_id}')
         return True
     except Exception as exc:
         print(f'PLAYNIST_IMPORT_EVENT_ERROR: {type(exc).__name__}: {exc}')
