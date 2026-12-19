@@ -80,3 +80,20 @@ def start_snapshot_loop(data_dir: Path | str, user_id: int, interval: int=60) ->
             post_snapshot(data_dir,user_id)
             time.sleep(max(30,int(interval)))
     threading.Thread(target=loop,name='playnist-snapshot-sync',daemon=True).start()
+
+def publish_import_channel(user_id: int, channel: dict[str, Any]) -> bool:
+    """Publish the owner's Import channel registration to Playnist API."""
+    base=os.getenv('PLAYNIST_API_URL','').strip().rstrip('/')
+    secret=os.getenv('PLAYNIST_SYNC_SECRET','').strip()
+    if not base or len(secret)<32: return False
+    try:
+        with httpx.Client(timeout=15.0) as client:
+            r=client.post(base+'/internal/v1/import-channel',
+                headers={'X-Playnist-Sync-Key':secret},
+                json={'user_id':int(user_id),'channel':channel})
+            r.raise_for_status()
+        return True
+    except Exception as exc:
+        print(f'PLAYNIST_IMPORT_CHANNEL_SYNC_ERROR: {type(exc).__name__}: {exc}')
+        return False
+

@@ -248,8 +248,9 @@ ADMIN_IDS = _parse_admin_ids(os.getenv("ADMIN_IDS", ""))
 MAX_SIZE = 20 * 1024 * 1024
 DATA_DIR = Path(os.getenv("DATA_DIR", "data"))
 DEFAULTS_FILE = DATA_DIR / "user_defaults.json"
-VERSION = "v10.3.1"
+VERSION = "v10.4.0"
 VERSION_CHANGES = [
+    "افزودن ثبت امن کانال خصوصی Playnist Import از طریق فوروارد پیام کانال برای مالک ربات؛ ذخیره محلی و همگام‌سازی با Playnist API",
     "افزودن همگام‌سازی امن آمار و آرشیوها با Playnist API؛ بدون انتقال دیتای اصلی بات",
     "افزودن ورود یک‌بارمصرف و پنج‌دقیقه‌ای مینی‌اپ از طریق /appcode",
     "رفع مشکل اجرای مجدد /facounts؛ هر بار یک صفحه جدید و مستقل باز می‌شود",
@@ -11483,6 +11484,52 @@ async def error_handler(update, context):
 
 
 
+async def playnist_import_channel_forward(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Register the owner's Playnist Import channel from a forwarded channel post."""
+    message = update.effective_message
+    user = update.effective_user
+    if not message or not user or int(user.id) != int(OWNER_ID):
+        return
+
+    origin = getattr(message, "forward_origin", None)
+    if not origin or getattr(origin, "type", None) != "channel":
+        await message.reply_text(
+            "⚠️ این پیام از یک کانال فوروارد نشده است. یک پیام معمولی از کانال Playnist Import را به گفت‌وگوی خصوصی بات فوروارد کن."
+        )
+        return
+
+    source_chat = getattr(origin, "chat", None)
+    if not source_chat or not getattr(source_chat, "id", None):
+        await message.reply_text("❌ اطلاعات کانال از پیام فورواردشده قابل تشخیص نبود. دوباره یک پیام از کانال فوروارد کن.")
+        return
+
+    record = {
+        "chat_id": int(source_chat.id),
+        "title": str(getattr(source_chat, "title", "") or ""),
+        "username": str(getattr(source_chat, "username", "") or ""),
+        "linked_at": int(time.time()),
+        "linked_by": int(user.id),
+    }
+    ensure_data_dir()
+    target = DATA_DIR / "playnist_import_channel.json"
+    temporary = target.with_suffix(".json.tmp")
+    temporary.write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(temporary, target)
+
+    synced = playnist_sync.publish_import_channel(user.id, record)
+    username_line = (f"\nشناسه عمومی: @{record['username']}" if record["username"]
+                    else "\nنوع کانال: خصوصی یا بدون نام کاربری")
+    await message.reply_text(
+        "✅ کانال Playnist Import ثبت شد.\n\n"
+        f"نام کانال: {record['title'] or 'بدون عنوان'}\n"
+        f"شناسه عددی: `{record['chat_id']}`"
+        f"{username_line}\n\n"
+        + ("☁️ اطلاعات با موفقیت به Playnist API ارسال شد." if synced else
+           "⚠️ کانال روی بات ذخیره شد، اما همگام‌سازی API ناموفق بود. تنظیمات اتصال API را بررسی کن."),
+        parse_mode=ParseMode.MARKDOWN,
+    )
+
+
 async def miniapp_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Open the private Playnist Telegram Mini App."""
     user = update.effective_user
@@ -11609,6 +11656,10 @@ def main():
     app.add_handler(CallbackQueryHandler(admin_callback_handler, pattern=r"^admin:"))
     app.add_handler(CallbackQueryHandler(button_handler))
     app.add_handler(MessageHandler(filters.StatusUpdate.CHAT_SHARED, receive_chat_shared))
+    # Owner-only Playnist Import channel registration via forwarded channel post.
+    app.add_handler(
+        MessageHandler(filters.ChatType.PRIVATE & filters.FORWARDED, playnist_import_channel_forward)
+    )
     # Channel repository intake (Source A / B posts) — must see channel updates
     app.add_handler(
         MessageHandler(
