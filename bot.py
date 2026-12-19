@@ -248,8 +248,9 @@ ADMIN_IDS = _parse_admin_ids(os.getenv("ADMIN_IDS", ""))
 MAX_SIZE = 20 * 1024 * 1024
 DATA_DIR = Path(os.getenv("DATA_DIR", "data"))
 DEFAULTS_FILE = DATA_DIR / "user_defaults.json"
-VERSION = "v10.5.0"
+VERSION = "v10.6.0"
 VERSION_CHANGES = [
+    "ارسال مدت‌زمان ترک‌های صوتی (duration) به Playnist API هنگام ورود از کانال Import برای پشتیبانی پلیر",
     "افزودن ثبت امن کانال خصوصی Playnist Import از طریق فوروارد پیام کانال برای مالک ربات؛ ذخیره محلی و همگام‌سازی با Playnist API",
     "افزودن همگام‌سازی امن آمار و آرشیوها با Playnist API؛ بدون انتقال دیتای اصلی بات",
     "افزودن ورود یک‌بارمصرف و پنج‌دقیقه‌ای مینی‌اپ از طریق /appcode",
@@ -11504,12 +11505,14 @@ async def playnist_import_intake(update: Update, context: ContextTypes.DEFAULT_T
     if registered_id != int(chat.id):
         print(f"PLAYNIST_IMPORT_DIAG: channel mismatch received={chat.id} registered={registered_id}")
         return
-    kind=''; file_id=''; unique=''; title=''; performer=''; filename=''; mime=''
+    kind=''; file_id=''; unique=''; title=''; performer=''; filename=''; mime=''; duration=None
     if message.photo:
         media=message.photo[-1]; kind='cover'; file_id=media.file_id; unique=media.file_unique_id
     elif message.audio:
         media=message.audio; kind='track'; file_id=media.file_id; unique=media.file_unique_id
         title=media.title or ''; performer=media.performer or ''; filename=media.file_name or ''; mime=media.mime_type or ''
+        try: duration=int(media.duration) if media.duration is not None else None
+        except (TypeError, ValueError): duration=None
     elif message.document and (message.document.mime_type or '').lower().startswith('audio/'):
         media=message.document; kind='track'; file_id=media.file_id; unique=media.file_unique_id
         filename=media.file_name or ''; mime=media.mime_type or ''
@@ -11518,10 +11521,10 @@ async def playnist_import_intake(update: Update, context: ContextTypes.DEFAULT_T
     else:
         print(f"PLAYNIST_IMPORT_DIAG: ignored unsupported post chat_id={chat.id} message_id={message.message_id}")
         return
-    print(f"PLAYNIST_IMPORT_DIAG: classified kind={kind} chat_id={chat.id} message_id={message.message_id} title={title!r} filename={filename!r}")
+    print(f"PLAYNIST_IMPORT_DIAG: classified kind={kind} chat_id={chat.id} message_id={message.message_id} title={title!r} filename={filename!r} duration={duration}")
     ok=playnist_sync.publish_import_event(
         OWNER_ID,chat.id,message.message_id,kind,file_id,unique,title,performer,filename,
-        message.caption or message.text or '',mime)
+        message.caption or message.text or '',mime,duration)
     if ok:
         print(f"PLAYNIST_IMPORT_DIAG: API accepted kind={kind} message_id={message.message_id}")
     else:

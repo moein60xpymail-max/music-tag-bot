@@ -102,7 +102,7 @@ def publish_import_channel(user_id: int, channel: dict[str, Any]) -> bool:
 def publish_import_event(user_id: int, chat_id: int, message_id: int, kind: str,
                          file_id: str = '', file_unique_id: str = '', title: str = '',
                          performer: str = '', file_name: str = '', caption: str = '',
-                         mime_type: str = '') -> bool:
+                         mime_type: str = '', duration: int | None = None) -> bool:
     base=os.getenv('PLAYNIST_API_URL','').strip().rstrip('/')
     secret=os.getenv('PLAYNIST_SYNC_SECRET','').strip()
     if not base or len(secret)<32:
@@ -111,6 +111,11 @@ def publish_import_event(user_id: int, chat_id: int, message_id: int, kind: str,
     payload={'user_id':int(user_id),'chat_id':int(chat_id),'message_id':int(message_id),
              'kind':kind,'file_id':file_id,'file_unique_id':file_unique_id,'title':title,
              'performer':performer,'file_name':file_name,'caption':caption,'mime_type':mime_type}
+    if duration is not None:
+        try:
+            payload['duration'] = int(duration)
+        except (TypeError, ValueError):
+            pass
     try:
         with httpx.Client(timeout=15.0) as client:
             r=client.post(base+'/internal/v1/import/event',
