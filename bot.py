@@ -248,7 +248,7 @@ ADMIN_IDS = _parse_admin_ids(os.getenv("ADMIN_IDS", ""))
 MAX_SIZE = 20 * 1024 * 1024
 DATA_DIR = Path(os.getenv("DATA_DIR", "data"))
 DEFAULTS_FILE = DATA_DIR / "user_defaults.json"
-VERSION = "v10.4.0"
+VERSION = "v10.5.0"
 VERSION_CHANGES = [
     "افزودن ثبت امن کانال خصوصی Playnist Import از طریق فوروارد پیام کانال برای مالک ربات؛ ذخیره محلی و همگام‌سازی با Playnist API",
     "افزودن همگام‌سازی امن آمار و آرشیوها با Playnist API؛ بدون انتقال دیتای اصلی بات",
@@ -11484,6 +11484,37 @@ async def error_handler(update, context):
 
 
 
+async def playnist_import_intake(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Store cover, summary text and audio track references from the registered Import channel."""
+    message=update.effective_message
+    chat=update.effective_chat
+    if not message or not chat or chat.type != 'channel':
+        return
+    try:
+        record=json.loads((DATA_DIR/'playnist_import_channel.json').read_text(encoding='utf-8'))
+        if int(record.get('chat_id',0)) != int(chat.id):
+            return
+    except Exception:
+        return
+    kind=''; file_id=''; unique=''; title=''; performer=''; filename=''; mime=''
+    if message.photo:
+        media=message.photo[-1]; kind='cover'; file_id=media.file_id; unique=media.file_unique_id
+    elif message.audio:
+        media=message.audio; kind='track'; file_id=media.file_id; unique=media.file_unique_id
+        title=media.title or ''; performer=media.performer or ''; filename=media.file_name or ''; mime=media.mime_type or ''
+    elif message.document and (message.document.mime_type or '').lower().startswith('audio/'):
+        media=message.document; kind='track'; file_id=media.file_id; unique=media.file_unique_id
+        filename=media.file_name or ''; mime=media.mime_type or ''
+    elif message.text or message.caption:
+        kind='summary'
+    else:
+        return
+    ok=playnist_sync.publish_import_event(
+        OWNER_ID,chat.id,message.message_id,kind,file_id,unique,title,performer,filename,
+        message.caption or message.text or '',mime)
+    if not ok:
+        print(f'PLAYNIST_IMPORT_INTAKE_FAILED: channel={chat.id} message={message.message_id}')
+
 async def playnist_import_channel_forward(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Register the owner's Playnist Import channel from a forwarded channel post."""
     message = update.effective_message
@@ -11660,6 +11691,11 @@ def main():
     app.add_handler(
         MessageHandler(filters.ChatType.PRIVATE & filters.FORWARDED, playnist_import_channel_forward)
     )
+    # Playnist Import channel intake: photos become covers, text becomes summary, audio becomes tracks.
+    app.add_handler(MessageHandler(
+        filters.ChatType.CHANNEL & (filters.PHOTO | filters.AUDIO | filters.Document.ALL | filters.TEXT),
+        playnist_import_intake,
+    ), group=-2)
     # Channel repository intake (Source A / B posts) — must see channel updates
     app.add_handler(
         MessageHandler(

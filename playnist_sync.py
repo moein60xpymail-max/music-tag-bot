@@ -97,3 +97,24 @@ def publish_import_channel(user_id: int, channel: dict[str, Any]) -> bool:
         print(f'PLAYNIST_IMPORT_CHANNEL_SYNC_ERROR: {type(exc).__name__}: {exc}')
         return False
 
+
+
+def publish_import_event(user_id: int, chat_id: int, message_id: int, kind: str,
+                         file_id: str = '', file_unique_id: str = '', title: str = '',
+                         performer: str = '', file_name: str = '', caption: str = '',
+                         mime_type: str = '') -> bool:
+    base=os.getenv('PLAYNIST_API_URL','').strip().rstrip('/')
+    secret=os.getenv('PLAYNIST_SYNC_SECRET','').strip()
+    if not base or len(secret)<32: return False
+    payload={'user_id':int(user_id),'chat_id':int(chat_id),'message_id':int(message_id),
+             'kind':kind,'file_id':file_id,'file_unique_id':file_unique_id,'title':title,
+             'performer':performer,'file_name':file_name,'caption':caption,'mime_type':mime_type}
+    try:
+        with httpx.Client(timeout=15.0) as client:
+            r=client.post(base+'/internal/v1/import/event',
+                headers={'X-Playnist-Sync-Key':secret},json=payload)
+            r.raise_for_status()
+        return True
+    except Exception as exc:
+        print(f'PLAYNIST_IMPORT_EVENT_ERROR: {type(exc).__name__}: {exc}')
+        return False
