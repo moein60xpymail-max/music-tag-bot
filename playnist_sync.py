@@ -102,7 +102,7 @@ def publish_import_channel(user_id: int, channel: dict[str, Any]) -> bool:
 def publish_import_event(user_id: int, chat_id: int, message_id: int, kind: str,
                          file_id: str = '', file_unique_id: str = '', title: str = '',
                          performer: str = '', file_name: str = '', caption: str = '',
-                         mime_type: str = '', duration: int | None = None) -> bool:
+                         mime_type: str = '', duration: int | None = None, thumb_file_id: str = '') -> bool:
     base=os.getenv('PLAYNIST_API_URL','').strip().rstrip('/')
     secret=os.getenv('PLAYNIST_SYNC_SECRET','').strip()
     if not base or len(secret)<32:
@@ -110,7 +110,8 @@ def publish_import_event(user_id: int, chat_id: int, message_id: int, kind: str,
         return False
     payload={'user_id':int(user_id),'chat_id':int(chat_id),'message_id':int(message_id),
              'kind':kind,'file_id':file_id,'file_unique_id':file_unique_id,'title':title,
-             'performer':performer,'file_name':file_name,'caption':caption,'mime_type':mime_type}
+             'performer':performer,'file_name':file_name,'caption':caption,'mime_type':mime_type,
+             'thumb_file_id':thumb_file_id or ''}
     if duration is not None:
         try:
             payload['duration'] = int(duration)
